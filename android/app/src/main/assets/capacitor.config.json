@@ -1,0 +1,12 @@
+{
+	"appId": "com.movixa.app",
+	"appName": "Movixa",
+	"webDir": "dist",
+	"android": {
+		"allowMixedContent": true,
+		"backgroundColor": "#000000"
+	},
+	"server": {
+		"androidScheme": "https"
+	}
+}

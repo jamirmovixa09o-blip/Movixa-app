@@ -238,7 +238,7 @@ service cloud.firestore {
     // Unique (followerId, followingId) follow edges — self-follows forbidden
     match /follows/{pairId} {
       allow get: if isValidId(pairId);
-      allow list: if resource.data.followerId is string && resource.data.followingId is string;
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 500;
       allow create: if isValidId(pairId)
         && isValidFollow(pairId, incoming())
         && !exists(/databases/$(database)/documents/follows/$(pairId));
@@ -249,7 +249,7 @@ service cloud.firestore {
     // Write-once unique (itemId, viewerAccountId) view log
     match /views/{pairId} {
       allow get: if isValidId(pairId);
-      allow list: if resource.data.itemId is string && resource.data.viewerAccountId is string;
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 500;
       allow create: if isValidId(pairId)
         && isValidView(pairId, incoming())
         && !exists(/databases/$(database)/documents/views/$(pairId));
@@ -259,7 +259,7 @@ service cloud.firestore {
     // Unique (itemId, userId) like toggles
     match /likes/{pairId} {
       allow get: if isValidId(pairId);
-      allow list: if resource.data.itemId is string && resource.data.userId is string;
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 500;
       allow create: if isValidId(pairId)
         && isValidLike(pairId, incoming())
         && !exists(/databases/$(database)/documents/likes/$(pairId));
@@ -270,7 +270,7 @@ service cloud.firestore {
     // Real persisted comments
     match /comments/{commentId} {
       allow get: if isValidId(commentId);
-      allow list: if resource.data.itemId is string && resource.data.authorId is string;
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 500;
       allow create: if isValidId(commentId) && isValidComment(incoming());
       allow update: if false;
       allow delete: if isValidId(commentId);
@@ -279,7 +279,7 @@ service cloud.firestore {
     // Real persisted share events
     match /shares/{shareId} {
       allow get: if isValidId(shareId);
-      allow list: if resource.data.itemId is string && resource.data.senderId is string;
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 500;
       allow create: if isValidId(shareId) && isValidShare(incoming());
       allow update, delete: if false;
     }
@@ -287,7 +287,10 @@ service cloud.firestore {
     // Real persisted Activity / Heart notifications (only read flag can update)
     match /notifications/{notifId} {
       allow get: if isValidId(notifId);
-      allow list: if resource.data.recipientId is string;
+      allow list: if resource.data.recipientId is string
+        && request.query.limit is int
+        && request.query.limit > 0
+        && request.query.limit <= 100;
       allow create: if isValidId(notifId)
         && isValidNotificationCore(incoming())
         && incoming().createdAt == request.time
