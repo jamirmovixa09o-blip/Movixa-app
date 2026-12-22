@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Heart, Send, Volume2, VolumeX, MapPin, Music, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import { TodayVibeStory } from '../types';
+import { audioFocusManager } from '../utils/audioFocusManager';
 import confetti from 'canvas-confetti';
 
 interface StoryViewerModalProps {
@@ -29,8 +30,52 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const musicIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const currentStory = stories[currentIndex] || stories[0];
+
+  const stopStoryMedia = React.useCallback(() => {
+    if (musicIntervalRef.current) {
+      clearInterval(musicIntervalRef.current);
+      musicIntervalRef.current = null;
+    }
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+    }
+    if (videoRef.current) {
+      videoRef.current.pause();
+    }
+    if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
+      audioCtxRef.current.suspend().catch(() => {});
+    }
+  }, []);
+
+  // Immediately claim exclusive 'story' focus when viewer mounts (silences Reels & Feed underneath)
+  useEffect(() => {
+    audioFocusManager.requestFocus('story', 'story_viewer', stopStoryMedia);
+    return () => {
+      if (musicIntervalRef.current) {
+        clearInterval(musicIntervalRef.current);
+        musicIntervalRef.current = null;
+      }
+      if (videoRef.current) {
+        videoRef.current.pause();
+        videoRef.current.removeAttribute('src');
+        videoRef.current.load();
+      }
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current.removeAttribute('src');
+        previewAudioRef.current.load();
+        previewAudioRef.current = null;
+      }
+      if (audioCtxRef.current) {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+      audioFocusManager.releaseFocus('story_viewer');
+    };
+  }, [stopStoryMedia]);
 
   // PLAY REAL MUSIC PREVIEW URL WHEN AVAILABLE, FALLBACK TO SYNTH FOR LEGACY STORIES
   useEffect(() => {
@@ -39,11 +84,10 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       if (previewAudioRef.current) {
         previewAudioRef.current.pause();
       }
-      if (!previewUrl) {
-        // handled by synth effect below
-      }
       return;
     }
+
+    audioFocusManager.requestFocus('story', 'story_viewer', stopStoryMedia);
 
     if (!previewAudioRef.current) {
       previewAudioRef.current = new Audio();
@@ -58,14 +102,19 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     return () => {
       previewAudioRef.current?.pause();
     };
-  }, [currentIndex, isMuted, isPaused, currentStory.musicPreviewUrl]);
+  }, [currentIndex, isMuted, isPaused, currentStory.musicPreviewUrl, stopStoryMedia]);
 
   // REAL AUDIO SYNTHESIS FOR LEGACY TODAY VIBE MUSIC PLAYBACK (only when no musicPreviewUrl)
   useEffect(() => {
     if (isMuted || isPaused || !currentStory.musicTrack || currentStory.musicPreviewUrl) {
-      if (musicIntervalRef.current) clearInterval(musicIntervalRef.current);
+      if (musicIntervalRef.current) {
+        clearInterval(musicIntervalRef.current);
+        musicIntervalRef.current = null;
+      }
       return;
     }
+
+    audioFocusManager.requestFocus('story', 'story_viewer', stopStoryMedia);
 
     try {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -74,36 +123,31 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       }
       const ctx = audioCtxRef.current;
       if (ctx.state === 'suspended') {
-        ctx.resume();
+        ctx.resume().catch(() => {});
       }
 
-      // Pleasant chill lo-fi chord notes (C major / A minor pentatonic)
       const chordNotes = [
-        [261.63, 329.63, 392.00], // C maj
-        [220.00, 261.63, 329.63], // A min
-        [174.61, 220.00, 261.63], // F maj
-        [196.00, 246.94, 293.66], // G maj
+        [261.63, 329.63, 392.00],
+        [220.00, 261.63, 329.63],
+        [174.61, 220.00, 261.63],
+        [196.00, 246.94, 293.66],
       ];
       let chordIndex = 0;
 
       const playChord = () => {
-        if (!ctx || isMuted || isPaused) return;
+        if (!ctx || ctx.state !== 'running' || isMuted || isPaused) return;
         const notes = chordNotes[chordIndex % chordNotes.length];
         chordIndex++;
 
         notes.forEach((freq, i) => {
           const osc = ctx.createOscillator();
           const gain = ctx.createGain();
-
           osc.type = i === 0 ? 'sine' : 'triangle';
           osc.frequency.setValueAtTime(freq, ctx.currentTime);
-
           gain.gain.setValueAtTime(0.04, ctx.currentTime);
           gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.8);
-
           osc.connect(gain);
           gain.connect(ctx.destination);
-
           osc.start(ctx.currentTime + i * 0.08);
           osc.stop(ctx.currentTime + 2.0);
         });
@@ -116,24 +160,21 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     }
 
     return () => {
-      if (musicIntervalRef.current) clearInterval(musicIntervalRef.current);
+      if (musicIntervalRef.current) {
+        clearInterval(musicIntervalRef.current);
+        musicIntervalRef.current = null;
+      }
     };
-  }, [currentIndex, isMuted, isPaused, currentStory.musicTrack, currentStory.musicPreviewUrl]);
+  }, [currentIndex, isMuted, isPaused, currentStory.musicTrack, currentStory.musicPreviewUrl, stopStoryMedia]);
 
-  // Cleanup audio on modal unmount
+  // Keep Story video element strictly synced with pause/mute state
   useEffect(() => {
-    return () => {
-      if (musicIntervalRef.current) clearInterval(musicIntervalRef.current);
-      if (previewAudioRef.current) {
-        previewAudioRef.current.pause();
-        previewAudioRef.current.src = '';
-        previewAudioRef.current = null;
-      }
-      if (audioCtxRef.current) {
-        audioCtxRef.current.close().catch(() => {});
-      }
-    };
-  }, []);
+    const vid = videoRef.current;
+    if (!vid) return;
+    vid.muted = isMuted || Boolean(currentStory.musicPreviewUrl);
+    if (isPaused) vid.pause();
+    else vid.play().catch(() => {});
+  }, [isPaused, isMuted, currentIndex, currentStory.musicPreviewUrl]);
 
   useEffect(() => {
     setProgress(0);
@@ -271,10 +312,12 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
         {/* Story Background Media */}
         {currentStory.mediaType === 'video' ? (
           <video
+            ref={videoRef}
+            data-audio-player-id="story_viewer"
             src={currentStory.mediaUrl}
             autoPlay
             loop
-            muted
+            muted={isMuted || Boolean(currentStory.musicPreviewUrl)}
             playsInline
             className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
               currentStory.filter || ''

@@ -57,6 +57,7 @@ export interface TodayVibeStory {
   viewed: boolean;
   likesCount: number;
   isLiked?: boolean;
+  audience?: 'everyone' | 'close_friends';
 }
 
 export interface Comment {
@@ -69,6 +70,29 @@ export interface Comment {
   timestamp: string;
   likesCount: number;
   isLiked?: boolean;
+}
+
+export interface PostPollOption {
+  id: string;
+  text: string;
+  votes: number;
+}
+
+export interface PostPoll {
+  question: string;
+  options: PostPollOption[];
+}
+
+export interface PostReminder {
+  title: string;
+  dateTime: string;
+}
+
+export interface PostProductDetails {
+  name: string;
+  price: string;
+  currency: string;
+  url?: string;
 }
 
 export interface Post {
@@ -93,6 +117,26 @@ export interface Post {
   musicPreviewUrl?: string;
   musicCoverUrl?: string;
   aspectRatio?: 'square' | 'portrait' | 'landscape';
+  audience?: 'everyone' | 'followers' | 'close_friends';
+  filterStyle?: string;
+  drawingDataUrl?: string;
+  poll?: PostPoll;
+  prompt?: string;
+  taggedPeople?: string[];
+  mentions?: string[];
+  linkUrl?: string;
+  linkLabel?: string;
+  aiLabel?: boolean;
+  postOnlyToProfile?: boolean;
+  alsoShareOn?: ('story' | 'reels_feed')[];
+  reminder?: PostReminder;
+  boostPost?: boolean;
+  boostGoal?: 'profile_visits' | 'likes' | 'messages';
+  productDetails?: PostProductDetails;
+  scheduledAt?: string;
+  commentsDisabled?: boolean;
+  hideLikeCount?: boolean;
+  hideShareCount?: boolean;
 }
 
 export interface Reel {

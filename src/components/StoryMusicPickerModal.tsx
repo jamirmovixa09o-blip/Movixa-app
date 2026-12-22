@@ -20,6 +20,8 @@ import {
   mergeUniqueTracks,
   searchMusicCatalogPage,
 } from '../utils/musicCatalog';
+import { useBackHandler } from '../utils/backNavigation';
+import { audioFocusManager } from '../utils/audioFocusManager';
 
 export type { StoryMusicTrack } from '../utils/musicCatalog';
 
@@ -41,6 +43,8 @@ export const StoryMusicPickerModal: React.FC<StoryMusicPickerModalProps> = ({
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<MusicCategoryId>('trending');
   const [searchAllCatalog, setSearchAllCatalog] = useState(true);
+
+  useBackHandler(true, onClose, 40);
 
   const [tracks, setTracks] = useState<StoryMusicTrack[]>([]);
   const [page, setPage] = useState(0);
@@ -71,7 +75,17 @@ export const StoryMusicPickerModal: React.FC<StoryMusicPickerModalProps> = ({
 
   // Cleanup audio and in-flight requests on unmount
   useEffect(() => {
+    const unregister = audioFocusManager.register('music_preview', 'music_picker_modal', () => {
+      playAttemptRef.current += 1;
+      activeTrackIdRef.current = null;
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      setPlayingTrackId(null);
+      setBufferingTrackId(null);
+    });
     return () => {
+      unregister();
       abortControllerRef.current?.abort();
       if (audioRef.current) {
         audioRef.current.pause();
@@ -141,12 +155,23 @@ export const StoryMusicPickerModal: React.FC<StoryMusicPickerModalProps> = ({
     setPlayingTrackId(null);
     setBufferingTrackId(null);
     setPlaybackError(null);
+    audioFocusManager.releaseFocus('music_picker_modal');
   }, []);
 
   const playTrackPreview = useCallback(
     (track: StoryMusicTrack) => {
       const audio = ensureAudioElement();
       const attemptId = ++playAttemptRef.current;
+
+      audioFocusManager.requestFocus('music_preview', 'music_picker_modal', () => {
+        playAttemptRef.current += 1;
+        activeTrackIdRef.current = null;
+        if (audioRef.current) {
+          audioRef.current.pause();
+        }
+        setPlayingTrackId(null);
+        setBufferingTrackId(null);
+      });
 
       // Pause & reset any previous preview cleanly
       audio.pause();

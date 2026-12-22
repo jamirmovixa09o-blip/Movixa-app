@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Heart,
   MessageCircle,
@@ -9,15 +9,72 @@ import {
   ChevronRight,
   MapPin,
   Volume2,
-  Pause,
-  Loader2,
-  RotateCcw,
+  VolumeX,
+  Bot,
+  Star,
+  Users,
+  Link as LinkIcon,
+  Bell,
+  ShoppingBag,
+  BarChart2,
+  MessageSquareQuote,
+  UserPlus,
+  CalendarClock,
+  TrendingUp,
 } from 'lucide-react';
 import { Post, User } from '../types';
+import { audioFocusManager } from '../utils/audioFocusManager';
 import confetti from 'canvas-confetti';
 
-// Shared active-audio coordinator so only one feed post plays music at a time
-let activePostAudioStopper: (() => void) | null = null;
+// Shared mute preference so unmuting/muting one post feels natural across the feed
+let globalPostAudioMuted = false;
+
+const POLL_VOTES_KEY = 'movixa_poll_votes_v1';
+const REMINDER_SUBS_KEY = 'movixa_reminder_subs_v1';
+
+function loadPollVote(postId: string): string | null {
+  try {
+    const raw = localStorage.getItem(POLL_VOTES_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw);
+    return typeof map?.[postId] === 'string' ? map[postId] : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePollVote(postId: string, optionId: string) {
+  try {
+    const raw = localStorage.getItem(POLL_VOTES_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[postId] = optionId;
+    localStorage.setItem(POLL_VOTES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function loadReminderSub(postId: string): boolean {
+  try {
+    const raw = localStorage.getItem(REMINDER_SUBS_KEY);
+    if (!raw) return false;
+    const map = JSON.parse(raw);
+    return Boolean(map?.[postId]);
+  } catch {
+    return false;
+  }
+}
+
+function saveReminderSub(postId: string, active: boolean) {
+  try {
+    const raw = localStorage.getItem(REMINDER_SUBS_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[postId] = active;
+    localStorage.setItem(REMINDER_SUBS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
 
 interface FeedPostCardProps {
   post: Post;
@@ -28,6 +85,7 @@ interface FeedPostCardProps {
   onShare: (post: Post) => void;
   onSelectLocation?: (location: { name: string; lat: number; lng: number }) => void;
   onAddComment: (postId: string, text: string) => void;
+  isSuspended?: boolean;
 }
 
 export const FeedPostCard: React.FC<FeedPostCardProps> = ({
@@ -39,32 +97,43 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   onShare,
   onSelectLocation,
   onAddComment,
+  isSuspended = false,
 }) => {
   const [currentImageIdx, setCurrentImageIdx] = useState(0);
   const [showHeartPop, setShowHeartPop] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [commentInput, setCommentInput] = useState('');
   const [lastTap, setLastTap] = useState(0);
-  const [isMusicPlaying, setIsMusicPlaying] = useState(false);
-  const [isMusicBuffering, setIsMusicBuffering] = useState(false);
-  const [musicError, setMusicError] = useState(false);
-  const postAudioRef = React.useRef<HTMLAudioElement | null>(null);
+  const [showTags, setShowTags] = useState(false);
 
-  const stopPostMusic = React.useCallback(() => {
+  // Audio auto-play + mute/unmute state
+  const [isMuted, setIsMuted] = useState(globalPostAudioMuted);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [isVisible, setIsVisible] = useState(false);
+  const cardRef = useRef<HTMLElement | null>(null);
+  const postAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Real persisted poll vote & reminder subscription
+  const [votedOptionId, setVotedOptionId] = useState<string | null>(() =>
+    loadPollVote(post.id)
+  );
+  const [isReminded, setIsReminded] = useState<boolean>(() =>
+    loadReminderSub(post.id)
+  );
+
+  const playerId = `feed_post_${post.id}`;
+
+  const stopPostMusic = useCallback(() => {
     if (postAudioRef.current) {
       postAudioRef.current.pause();
-      postAudioRef.current.currentTime = 0;
     }
-    setIsMusicPlaying(false);
-    setIsMusicBuffering(false);
-    setMusicError(false);
   }, []);
 
-  React.useEffect(() => {
+  // Register with central AudioFocusManager
+  useEffect(() => {
+    const unregister = audioFocusManager.register('feed', playerId, stopPostMusic);
     return () => {
-      if (activePostAudioStopper === stopPostMusic) {
-        activePostAudioStopper = null;
-      }
+      unregister();
       if (postAudioRef.current) {
         postAudioRef.current.pause();
         postAudioRef.current.removeAttribute('src');
@@ -72,60 +141,79 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
         postAudioRef.current = null;
       }
     };
-  }, [stopPostMusic]);
+  }, [playerId, stopPostMusic]);
 
-  const handleTogglePostMusic = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  // Observe card visibility to auto-play selected post music smoothly
+  useEffect(() => {
+    if (!post.musicPreviewUrl || !cardRef.current) return;
+    const node = cardRef.current;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setIsVisible(entry.isIntersecting && entry.intersectionRatio >= 0.55);
+      },
+      { threshold: [0, 0.55, 0.85] }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [post.musicPreviewUrl]);
+
+  // Auto-play post music whenever visible, unmuted, and NOT suspended by a modal/story
+  useEffect(() => {
     if (!post.musicPreviewUrl) return;
 
-    if (isMusicPlaying || isMusicBuffering) {
+    if (isSuspended || !isVisible || isMuted) {
       stopPostMusic();
-      if (activePostAudioStopper === stopPostMusic) {
-        activePostAudioStopper = null;
+      if (isSuspended) {
+        audioFocusManager.releaseFocus(playerId);
       }
       return;
     }
 
-    if (activePostAudioStopper && activePostAudioStopper !== stopPostMusic) {
-      activePostAudioStopper();
-    }
-    activePostAudioStopper = stopPostMusic;
+    audioFocusManager.requestFocus('feed', playerId, stopPostMusic);
 
     if (!postAudioRef.current) {
       const audio = new Audio();
       audio.loop = true;
-      audio.addEventListener('playing', () => {
-        setIsMusicBuffering(false);
-        setIsMusicPlaying(true);
-        setMusicError(false);
-      });
-      audio.addEventListener('waiting', () => {
-        setIsMusicBuffering(true);
-      });
-      audio.addEventListener('error', () => {
-        setIsMusicPlaying(false);
-        setIsMusicBuffering(false);
-        setMusicError(true);
-      });
       postAudioRef.current = audio;
     }
-
-    setMusicError(false);
-    setIsMusicBuffering(true);
-    postAudioRef.current.src = post.musicPreviewUrl;
-    postAudioRef.current.currentTime = 0;
-    postAudioRef.current.load();
-    postAudioRef.current
+    const audio = postAudioRef.current;
+    if (audio.src !== post.musicPreviewUrl) {
+      audio.src = post.musicPreviewUrl;
+      audio.currentTime = 0;
+    }
+    audio.muted = isMuted;
+    audio
       .play()
       .then(() => {
-        setIsMusicBuffering(false);
-        setIsMusicPlaying(true);
+        setAutoplayBlocked(false);
       })
       .catch(() => {
-        setIsMusicBuffering(false);
-        setIsMusicPlaying(false);
-        setMusicError(true);
+        setAutoplayBlocked(true);
       });
+  }, [isSuspended, isVisible, isMuted, post.musicPreviewUrl, playerId, stopPostMusic]);
+
+  const handleToggleMute = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!post.musicPreviewUrl) return;
+
+    if (autoplayBlocked) {
+      globalPostAudioMuted = false;
+      setIsMuted(false);
+      setAutoplayBlocked(false);
+      audioFocusManager.requestFocus('feed', playerId, stopPostMusic);
+      if (!postAudioRef.current) {
+        const audio = new Audio(post.musicPreviewUrl);
+        audio.loop = true;
+        postAudioRef.current = audio;
+      }
+      postAudioRef.current.muted = false;
+      postAudioRef.current.play().catch(() => {});
+      return;
+    }
+
+    const next = !isMuted;
+    globalPostAudioMuted = next;
+    setIsMuted(next);
   };
 
   const handleDoubleTap = () => {
@@ -152,9 +240,21 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
 
   const handleCommentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!commentInput.trim()) return;
+    if (post.commentsDisabled || !commentInput.trim()) return;
     onAddComment(post.id, commentInput.trim());
     setCommentInput('');
+  };
+
+  const handleVotePoll = (optionId: string) => {
+    if (votedOptionId) return;
+    setVotedOptionId(optionId);
+    savePollVote(post.id, optionId);
+  };
+
+  const handleToggleReminder = () => {
+    const next = !isReminded;
+    setIsReminded(next);
+    saveReminderSub(post.id, next);
   };
 
   const nextImage = (e: React.MouseEvent) => {
@@ -171,12 +271,25 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
     }
   };
 
+  const isVideoSlide = (url: string) =>
+    /^blob:|\.mp4(\?|$)|\.webm(\?|$)/i.test(url);
+
+  const pollTotalVotes = post.poll
+    ? post.poll.options.reduce(
+        (acc, opt) => acc + opt.votes + (votedOptionId === opt.id ? 1 : 0),
+        0
+      )
+    : 0;
+
   return (
-    <article className="w-full max-w-[500px] mx-auto bg-black border-b border-zinc-800/80 pb-4 mb-4 select-none">
+    <article
+      ref={cardRef}
+      className="w-full max-w-[500px] mx-auto bg-black border-b border-zinc-800/80 pb-4 mb-4 select-none"
+    >
       {/* POST HEADER */}
       <div className="flex items-center justify-between px-3 py-2.5">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-full p-[2px] bg-gradient-to-tr from-amber-400 via-pink-500 to-purple-600">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-full p-[2px] bg-gradient-to-tr from-amber-400 via-pink-500 to-purple-600 shrink-0">
             <img
               src={post.userAvatar}
               alt={post.username}
@@ -184,8 +297,8 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
             />
           </div>
 
-          <div>
-            <div className="flex items-center gap-1.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <span className="font-semibold text-sm text-white hover:opacity-80 cursor-pointer">
                 {post.username}
               </span>
@@ -194,37 +307,93 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
                   ✓
                 </span>
               )}
+              {post.audience === 'close_friends' && (
+                <span className="w-4 h-4 rounded-full bg-emerald-500 flex items-center justify-center" title="Close Friends">
+                  <Star size={9} className="fill-white text-white" />
+                </span>
+              )}
+              {post.audience === 'followers' && (
+                <span className="text-[10px] text-zinc-400 flex items-center gap-0.5">
+                  <Users size={10} />
+                </span>
+              )}
               <span className="text-zinc-500 text-xs font-normal">• {post.timestamp}</span>
             </div>
 
-            {post.location && (
-              <button
-                onClick={() => onSelectLocation && onSelectLocation(post.location!)}
-                className="flex items-center gap-1 text-[11px] text-zinc-400 hover:text-pink-400 transition-colors"
-                title="View on Google Maps"
-              >
-                <MapPin size={11} className="text-pink-500 shrink-0" />
-                <span className="truncate max-w-[200px]">{post.location.name}</span>
-              </button>
-            )}
+            <div className="flex items-center gap-2 flex-wrap">
+              {post.location && (
+                <button
+                  onClick={() => onSelectLocation && onSelectLocation(post.location!)}
+                  className="flex items-center gap-1 text-[11px] text-zinc-400 hover:text-pink-400 transition-colors"
+                  title="View location"
+                >
+                  <MapPin size={11} className="text-pink-500 shrink-0" />
+                  <span className="truncate max-w-[180px]">{post.location.name}</span>
+                </button>
+              )}
+              {post.boostPost && (
+                <span className="text-[10px] text-[#0095f6] font-semibold flex items-center gap-0.5">
+                  <TrendingUp size={10} />
+                  Boosted
+                </span>
+              )}
+              {post.scheduledAt && new Date(post.scheduledAt).getTime() > Date.now() && (
+                <span className="text-[10px] text-amber-400 font-semibold flex items-center gap-0.5">
+                  <CalendarClock size={10} />
+                  Scheduled
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
-        <button className="text-zinc-400 hover:text-white p-1">
+        <button className="text-zinc-400 hover:text-white p-1 shrink-0">
           <MoreHorizontal size={18} />
         </button>
       </div>
 
       {/* MEDIA CAROUSEL CONTAINER */}
       <div
-        className="relative w-full aspect-square bg-zinc-950 overflow-hidden cursor-pointer"
+        className={`relative w-full bg-zinc-950 overflow-hidden cursor-pointer ${
+          post.aspectRatio === 'portrait' ? 'aspect-[4/5]' : 'aspect-square'
+        }`}
         onClick={handleDoubleTap}
       >
-        <img
-          src={post.images[currentImageIdx]}
-          alt={post.caption}
-          className="w-full h-full object-cover select-none"
-        />
+        {isVideoSlide(post.images[currentImageIdx]) ? (
+          <video
+            src={post.images[currentImageIdx]}
+            autoPlay
+            loop
+            muted
+            playsInline
+            className="w-full h-full object-cover select-none"
+            style={{ filter: post.filterStyle || undefined }}
+          />
+        ) : (
+          <img
+            src={post.images[currentImageIdx]}
+            alt={post.caption}
+            className="w-full h-full object-cover select-none"
+            style={{ filter: post.filterStyle || undefined }}
+          />
+        )}
+
+        {/* Saved Draw Overlay */}
+        {post.drawingDataUrl && (
+          <img
+            src={post.drawingDataUrl}
+            alt="Drawing overlay"
+            className="absolute inset-0 w-full h-full object-cover pointer-events-none z-10"
+          />
+        )}
+
+        {/* AI Label Badge */}
+        {post.aiLabel && (
+          <span className="absolute top-3 left-3 z-20 px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-md border border-white/15 text-[10px] font-semibold text-white flex items-center gap-1">
+            <Bot size={10} />
+            AI info
+          </span>
+        )}
 
         {/* Double-tap bursting heart */}
         {showHeartPop && (
@@ -233,41 +402,66 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           </div>
         )}
 
+        {/* Tagged people indicator + popover */}
+        {post.taggedPeople && post.taggedPeople.length > 0 && (
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowTags((t) => !t);
+              }}
+              aria-label="Show tagged people"
+              className="absolute bottom-2.5 left-3 z-20 w-7 h-7 rounded-full bg-black/75 hover:bg-black border border-white/20 flex items-center justify-center text-white"
+            >
+              <UserPlus size={13} />
+            </button>
+            {showTags && (
+              <div className="absolute bottom-11 left-3 z-20 flex flex-wrap gap-1.5 max-w-[80%]">
+                {post.taggedPeople.map((handle) => (
+                  <span
+                    key={handle}
+                    className="px-2 py-0.5 rounded-md bg-black/85 border border-white/20 text-[11px] font-semibold text-white"
+                  >
+                    @{handle}
+                  </span>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
         {/* Multi-image indicators and navigation */}
         {post.images.length > 1 && (
           <>
-            {/* Top-right index counter */}
-            <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-md px-2 py-0.5 rounded-full text-xs font-medium text-white/90">
+            <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-md px-2 py-0.5 rounded-full text-xs font-medium text-white/90 z-20">
               {currentImageIdx + 1}/{post.images.length}
             </div>
 
-            {/* Prev arrow */}
             {currentImageIdx > 0 && (
               <button
                 onClick={prevImage}
-                className="absolute left-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center backdrop-blur-sm transition-all"
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center backdrop-blur-sm transition-all z-20"
               >
                 <ChevronLeft size={18} />
               </button>
             )}
 
-            {/* Next arrow */}
             {currentImageIdx < post.images.length - 1 && (
               <button
                 onClick={nextImage}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center backdrop-blur-sm transition-all"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center backdrop-blur-sm transition-all z-20"
               >
                 <ChevronRight size={18} />
               </button>
             )}
 
-            {/* Bottom Dots Indicator */}
             <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 z-10">
               {post.images.map((_, idx) => (
                 <div
                   key={idx}
                   className={`h-1.5 rounded-full transition-all duration-300 ${
-                    idx === currentImageIdx ? 'w-4 bg-pink-500' : 'w-1.5 bg-white/50'
+                    idx === currentImageIdx ? 'w-4 bg-[#0095f6]' : 'w-1.5 bg-white/50'
                   }`}
                 />
               ))}
@@ -275,34 +469,34 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           </>
         )}
 
-        {/* Music track ticker (interactive when a real preview URL is attached) */}
-        {post.musicTrack &&
-          (post.musicPreviewUrl ? (
-            <button
-              type="button"
-              onClick={handleTogglePostMusic}
-              aria-label={isMusicPlaying ? 'Pause post music' : 'Play post music'}
-              className="absolute bottom-2.5 left-3 bg-black/70 hover:bg-black/85 backdrop-blur-md px-2.5 py-1 rounded-full text-[11px] text-white flex items-center gap-1.5 border border-white/15 transition-colors"
-            >
-              {isMusicBuffering ? (
-                <Loader2 size={12} className="text-pink-400 animate-spin shrink-0" />
-              ) : musicError ? (
-                <RotateCcw size={12} className="text-rose-400 shrink-0" />
-              ) : isMusicPlaying ? (
-                <Pause size={12} className="text-pink-400 fill-pink-400 shrink-0" />
-              ) : (
-                <Volume2 size={12} className="text-pink-400 shrink-0" />
-              )}
-              <span className="truncate max-w-[170px]">
-                {musicError ? 'Tap to retry audio' : post.musicTrack}
-              </span>
-            </button>
-          ) : (
-            <div className="absolute bottom-2.5 left-3 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-full text-[11px] text-white flex items-center gap-1.5">
-              <Volume2 size={12} className="text-pink-400 shrink-0" />
-              <span className="truncate max-w-[170px]">{post.musicTrack}</span>
-            </div>
-          ))}
+        {/* Auto-playing Music Pill & Clean Mute / Unmute Toggle */}
+        {post.musicTrack && (
+          <div
+            className={`absolute bottom-2.5 z-20 flex items-center gap-1.5 ${
+              post.taggedPeople && post.taggedPeople.length > 0 ? 'left-12' : 'left-3'
+            } right-3 justify-between pointer-events-none`}
+          >
+            <span className="bg-black/65 backdrop-blur-md px-2.5 py-1 rounded-full text-[11px] text-white flex items-center gap-1.5 border border-white/10 max-w-[75%] truncate">
+              <Volume2 size={11} className="text-[#0095f6] shrink-0" />
+              <span className="truncate">{post.musicTrack}</span>
+            </span>
+
+            {post.musicPreviewUrl && (
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                aria-label={isMuted || autoplayBlocked ? 'Unmute post music' : 'Mute post music'}
+                className="pointer-events-auto w-7 h-7 rounded-full bg-black/75 hover:bg-black border border-white/20 flex items-center justify-center text-white shrink-0"
+              >
+                {isMuted || autoplayBlocked ? (
+                  <VolumeX size={13} className="text-zinc-200" />
+                ) : (
+                  <Volume2 size={13} className="text-[#0095f6]" />
+                )}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ACTION BAR */}
@@ -321,22 +515,29 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
               />
             </button>
 
-            {/* Comment */}
-            <button
-              onClick={() => onOpenComments(post)}
-              className="text-white hover:opacity-75 transition-transform active:scale-115"
-              title="Comment"
-            >
-              <MessageCircle size={24} />
-            </button>
+            {/* Comment (disabled state respected) */}
+            {!post.commentsDisabled && (
+              <button
+                onClick={() => onOpenComments(post)}
+                className="text-white hover:opacity-75 transition-transform active:scale-115"
+                title="Comment"
+              >
+                <MessageCircle size={24} />
+              </button>
+            )}
 
-            {/* Share */}
+            {/* Share (numeric share count hidden when hideShareCount is enabled) */}
             <button
               onClick={() => onShare(post)}
-              className="text-white hover:opacity-75 transition-transform active:scale-115"
+              className="text-white hover:opacity-75 transition-transform active:scale-115 flex items-center gap-1"
               title="Share"
             >
               <Send size={22} className="-rotate-12" />
+              {!post.hideShareCount && (post.sharesCount ?? 0) > 0 && (
+                <span className="text-xs font-semibold text-zinc-200">
+                  {post.sharesCount}
+                </span>
+              )}
             </button>
           </div>
 
@@ -353,70 +554,202 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           </button>
         </div>
 
-        {/* LIKES COUNT */}
+        {/* LIKES COUNT (honors hideLikeCount) */}
         <div className="mt-2.5 font-semibold text-sm text-white">
-          {post.likesCount.toLocaleString()} likes
+          {post.hideLikeCount
+            ? post.isLiked
+              ? `Liked by ${currentUser.username} and others`
+              : 'Likes hidden by author'
+            : `${post.likesCount.toLocaleString()} likes`}
         </div>
 
         {/* CAPTION */}
-        <div className="mt-1.5 text-sm text-white leading-snug">
-          <span className="font-semibold mr-2">{post.username}</span>
-          <span className="text-zinc-200">
-            {isExpanded || post.caption.length < 90
-              ? post.caption
-              : `${post.caption.slice(0, 90)}...`}
-          </span>
-          {post.caption.length >= 90 && (
-            <button
-              onClick={() => setIsExpanded(!isExpanded)}
-              className="text-zinc-500 hover:text-zinc-300 ml-1 font-medium text-xs"
-            >
-              {isExpanded ? 'less' : 'more'}
-            </button>
-          )}
-        </div>
-
-        {/* COMMENTS LINK */}
-        {post.commentsCount > 0 && (
-          <button
-            onClick={() => onOpenComments(post)}
-            className="mt-1.5 text-xs text-zinc-500 hover:text-zinc-300 transition-colors block"
-          >
-            View all {post.commentsCount} comments
-          </button>
+        {post.caption && (
+          <div className="mt-1.5 text-sm text-white leading-snug">
+            <span className="font-semibold mr-2">{post.username}</span>
+            <span className="text-zinc-200">
+              {isExpanded || post.caption.length < 90
+                ? post.caption
+                : `${post.caption.slice(0, 90)}...`}
+            </span>
+            {post.caption.length >= 90 && (
+              <button
+                onClick={() => setIsExpanded(!isExpanded)}
+                className="text-zinc-500 hover:text-zinc-300 ml-1 font-medium text-xs"
+              >
+                {isExpanded ? 'less' : 'more'}
+              </button>
+            )}
+          </div>
         )}
 
-        {/* INLINE QUICK COMMENT */}
-        <form onSubmit={handleCommentSubmit} className="mt-2.5 flex items-center justify-between border-t border-zinc-900 pt-2 text-sm">
-          <input
-            type="text"
-            value={commentInput}
-            onChange={(e) => setCommentInput(e.target.value)}
-            placeholder="Add a comment..."
-            className="w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none"
-          />
-          {commentInput.trim() ? (
-            <button
-              type="submit"
-              className="text-pink-500 hover:text-pink-400 font-semibold text-xs shrink-0 pl-2"
-            >
-              Post
-            </button>
-          ) : (
-            <div className="flex items-center gap-1.5 text-xs">
-              {['❤️', '🙌', '🔥'].map((emoji) => (
-                <button
-                  type="button"
-                  key={emoji}
-                  onClick={() => onAddComment(post.id, emoji)}
-                  className="hover:scale-125 transition-transform"
-                >
-                  {emoji}
-                </button>
-              ))}
+        {/* INTERACTIVE PROMPT CARD */}
+        {post.prompt && (
+          <div className="mt-2.5 p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <MessageSquareQuote size={15} className="text-pink-400 shrink-0" />
+              <span className="text-xs font-medium text-zinc-200 truncate">
+                {post.prompt}
+              </span>
             </div>
-          )}
-        </form>
+            {!post.commentsDisabled && (
+              <button
+                type="button"
+                onClick={() => onOpenComments(post)}
+                className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-white shrink-0"
+              >
+                Reply
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* INTERACTIVE VOTABLE POLL */}
+        {post.poll && post.poll.options.length >= 2 && (
+          <div className="mt-2.5 p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+              <BarChart2 size={14} className="text-[#0095f6]" />
+              <span>{post.poll.question}</span>
+            </div>
+            <div className="space-y-1.5">
+              {post.poll.options.map((opt) => {
+                const count = opt.votes + (votedOptionId === opt.id ? 1 : 0);
+                const pct =
+                  pollTotalVotes > 0 ? Math.round((count / pollTotalVotes) * 100) : 0;
+                const isSelected = votedOptionId === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleVotePoll(opt.id)}
+                    className={`relative w-full text-left px-3 py-2 rounded-lg overflow-hidden border text-xs transition-colors ${
+                      isSelected
+                        ? 'border-[#0095f6] text-white font-semibold'
+                        : 'border-zinc-800 text-zinc-200 hover:bg-zinc-900'
+                    }`}
+                  >
+                    {votedOptionId && (
+                      <div
+                        className="absolute inset-y-0 left-0 bg-[#0095f6]/25 transition-all duration-300"
+                        style={{ width: `${pct}%` }}
+                      />
+                    )}
+                    <div className="relative flex items-center justify-between gap-2">
+                      <span className="truncate">{opt.text}</span>
+                      {votedOptionId && (
+                        <span className="text-[11px] text-zinc-300 tabular-nums shrink-0">
+                          {pct}%
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {votedOptionId && (
+              <p className="text-[10px] text-zinc-500">
+                {pollTotalVotes} {pollTotalVotes === 1 ? 'vote' : 'votes'}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* LINK / PRODUCT / REMINDER CHIPS */}
+        {(post.linkUrl || post.productDetails || post.reminder) && (
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            {post.linkUrl && (
+              <a
+                href={post.linkUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-[#0095f6] inline-flex items-center gap-1.5"
+              >
+                <LinkIcon size={12} />
+                <span>{post.linkLabel || post.linkUrl}</span>
+              </a>
+            )}
+
+            {post.productDetails && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-white inline-flex items-center gap-1.5">
+                <ShoppingBag size={12} className="text-emerald-400" />
+                <span className="font-semibold">{post.productDetails.name}</span>
+                <span className="text-zinc-400">
+                  {post.productDetails.currency} {post.productDetails.price}
+                </span>
+              </div>
+            )}
+
+            {post.reminder && (
+              <button
+                type="button"
+                onClick={handleToggleReminder}
+                className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  isReminded
+                    ? 'bg-[#0095f6]/15 border-[#0095f6]/50 text-[#0095f6]'
+                    : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-200'
+                }`}
+              >
+                <Bell size={12} className={isReminded ? 'fill-[#0095f6]' : ''} />
+                <span>
+                  {isReminded ? 'Reminder set' : post.reminder.title}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* COMMENTS LINK / TURNED OFF NOTICE */}
+        {post.commentsDisabled ? (
+          <p className="mt-2.5 text-xs text-zinc-500 border-t border-zinc-900 pt-2">
+            Comments are turned off for this post.
+          </p>
+        ) : (
+          <>
+            {post.commentsCount > 0 && (
+              <button
+                onClick={() => onOpenComments(post)}
+                className="mt-1.5 text-xs text-zinc-500 hover:text-zinc-300 transition-colors block"
+              >
+                View all {post.commentsCount} comments
+              </button>
+            )}
+
+            {/* INLINE QUICK COMMENT */}
+            <form
+              onSubmit={handleCommentSubmit}
+              className="mt-2.5 flex items-center justify-between border-t border-zinc-900 pt-2 text-sm"
+            >
+              <input
+                type="text"
+                value={commentInput}
+                onChange={(e) => setCommentInput(e.target.value)}
+                placeholder="Add a comment..."
+                className="w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none"
+              />
+              {commentInput.trim() ? (
+                <button
+                  type="submit"
+                  className="text-pink-500 hover:text-pink-400 font-semibold text-xs shrink-0 pl-2"
+                >
+                  Post
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5 text-xs">
+                  {['❤️', '🙌', '🔥'].map((emoji) => (
+                    <button
+                      type="button"
+                      key={emoji}
+                      onClick={() => onAddComment(post.id, emoji)}
+                      className="hover:scale-125 transition-transform"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </form>
+          </>
+        )}
       </div>
     </article>
   );

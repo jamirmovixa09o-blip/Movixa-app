@@ -110,31 +110,37 @@ export const CommentDrawer: React.FC<CommentDrawerProps> = ({
         </div>
 
         {/* ADD COMMENT INPUT */}
-        <form onSubmit={handleSubmit} className="p-3 border-t border-zinc-800 bg-black">
-          <div className="flex items-center gap-3">
-            <img
-              src={currentUser.avatar}
-              alt={currentUser.name}
-              className="w-8 h-8 rounded-full object-cover shrink-0"
-            />
-            <input
-              type="text"
-              value={commentText}
-              onChange={(e) => setCommentText(e.target.value)}
-              placeholder={`Add a comment for ${target.username}...`}
-              maxLength={500}
-              className="flex-1 bg-zinc-900 border border-zinc-800 rounded-full px-4 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
-            />
-            {commentText.trim() && (
-              <button
-                type="submit"
-                className="text-pink-500 hover:text-pink-400 font-semibold text-xs px-2"
-              >
-                Post
-              </button>
-            )}
+        {'commentsDisabled' in target && target.commentsDisabled ? (
+          <div className="p-4 border-t border-zinc-800 bg-black text-center text-xs text-zinc-500">
+            Comments are turned off for this post.
           </div>
-        </form>
+        ) : (
+          <form onSubmit={handleSubmit} className="p-3 border-t border-zinc-800 bg-black">
+            <div className="flex items-center gap-3">
+              <img
+                src={currentUser.avatar}
+                alt={currentUser.name}
+                className="w-8 h-8 rounded-full object-cover shrink-0"
+              />
+              <input
+                type="text"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                placeholder={`Add a comment for ${target.username}...`}
+                maxLength={500}
+                className="flex-1 bg-zinc-900 border border-zinc-800 rounded-full px-4 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
+              />
+              {commentText.trim() && (
+                <button
+                  type="submit"
+                  className="text-pink-500 hover:text-pink-400 font-semibold text-xs px-2"
+                >
+                  Post
+                </button>
+              )}
+            </div>
+          </form>
+        )}
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Search,
   Edit,
@@ -21,6 +21,12 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { Conversation, User, DirectMessage } from '../types';
+import {
+  deduplicateConversations,
+  isFakeAccountId,
+  isFakeUsername,
+} from '../utils/movixaMessages';
+import { useBackHandler } from '../utils/backNavigation';
 import confetti from 'canvas-confetti';
 
 interface DirectMessagesProps {
@@ -42,9 +48,7 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
   onReactMessage,
   onUpdateUserStatusNote,
 }) => {
-  const [selectedConvId, setSelectedConvId] = useState<string>(
-    activeConvId || conversations[0]?.id || ''
-  );
+  const [selectedConvId, setSelectedConvId] = useState<string>(activeConvId || '');
   const [inputText, setInputText] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [showNoteEditor, setShowNoteEditor] = useState(false);
@@ -63,9 +67,26 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
 
-  const activeConversation = conversations.find((c) => c.id === selectedConvId);
+  // Strict defense-in-depth: never display fake/mock threads or duplicate "Movixa" entries
+  const cleanConversations = useMemo(
+    () => deduplicateConversations(conversations, currentUser.id),
+    [conversations, currentUser.id]
+  );
 
-  const filteredConversations = conversations.filter((c) => {
+  const realNoteUsers = useMemo(
+    () =>
+      users.filter(
+        (u) =>
+          u.id !== currentUser.id &&
+          !isFakeAccountId(u.id) &&
+          !isFakeUsername(u.username)
+      ),
+    [users, currentUser.id]
+  );
+
+  const activeConversation = cleanConversations.find((c) => c.id === selectedConvId);
+
+  const filteredConversations = cleanConversations.filter((c) => {
     if (!searchQuery.trim()) return true;
     return (
       c.participant.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -73,6 +94,19 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
       c.lastMessage.toLowerCase().includes(searchQuery.toLowerCase())
     );
   });
+
+  // Back navigation stack: close call -> close note modal -> exit chat back to inbox list
+  useBackHandler(callType !== null, () => {
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    setCallType(null);
+    setCallStatus('ended');
+    setCallSeconds(0);
+  }, 30);
+  useBackHandler(showNoteEditor, () => setShowNoteEditor(false), 30);
+  useBackHandler(Boolean(selectedConvId), () => setSelectedConvId(''), 10);
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
@@ -274,32 +308,31 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
 
   return (
     <div className="w-full h-full bg-black flex overflow-hidden select-none">
-      {/* LEFT INBOX / CONVERSATIONS COLUMN */}
+      {/* LEFT INBOX / CONVERSATIONS VIEW (Full-screen edge-to-edge) */}
       <div
-        className={`w-full md:w-[350px] lg:w-[400px] border-r border-zinc-800 flex flex-col shrink-0 ${
-          selectedConvId ? 'hidden md:flex' : 'flex'
+        className={`w-full h-full min-h-0 flex flex-col shrink-0 ${
+          selectedConvId ? 'hidden' : 'flex'
         }`}
       >
-        {/* TOP BAR: DESIGNED MOVIXA TYPING IN CENTER */}
-        <div className="p-3.5 border-b border-zinc-800 flex items-center justify-between relative">
-          <div className="w-8 flex items-center">
-            <Sparkles size={16} className="text-pink-400 animate-pulse" />
-          </div>
+        {/* SINGLE TOP MESSAGES HEADER WITH MOVIXA BRANDING */}
+        <header className="px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 border-b border-zinc-800/80 flex items-center justify-between bg-black shrink-0">
+          <span className="font-instagram text-3xl leading-none font-bold tracking-wide bg-gradient-to-r from-pink-400 via-rose-300 to-amber-200 bg-clip-text text-transparent">
+            Movixa
+          </span>
 
-          {/* Centered designed Movixa typing */}
-          <div className="flex items-center justify-center">
-            <span className="font-instagram text-3xl font-bold tracking-wide bg-gradient-to-r from-pink-400 via-rose-300 to-amber-200 bg-clip-text text-transparent drop-shadow-[0_0_15px_rgba(236,72,153,0.35)]">
-              Movixa
-            </span>
-          </div>
-
-          <button className="text-white hover:text-pink-400 p-1.5 rounded-full hover:bg-zinc-900 transition-colors">
+          <button
+            type="button"
+            onClick={() => setShowNoteEditor(true)}
+            className="text-white hover:text-pink-400 p-1.5 -mr-1 rounded-full hover:bg-zinc-900 transition-colors active:scale-90"
+            title="Share a Vibe Note"
+            aria-label="Share a Vibe Note"
+          >
             <Edit size={20} />
           </button>
-        </div>
+        </header>
 
         {/* SEARCH BAR */}
-        <div className="p-3 border-b border-zinc-900">
+        <div className="px-3 py-2.5 border-b border-zinc-900 shrink-0">
           <div className="relative">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
             <input
@@ -307,13 +340,13 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search messages..."
-              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-9 pr-3 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
+              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
             />
           </div>
         </div>
 
         {/* INSTAGRAM NOTES / TODAY VIBE BUBBLE ROW */}
-        <div className="p-3 border-b border-zinc-900 overflow-x-auto no-scrollbar">
+        <div className="px-3 pt-5 pb-3 border-b border-zinc-900 overflow-x-auto no-scrollbar shrink-0">
           <div className="flex items-center gap-4 min-w-max">
             {/* Current user note */}
             <div
@@ -334,18 +367,17 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
               <span className="text-[11px] text-zinc-400 mt-1">Your note</span>
             </div>
 
-            {/* Friends' notes */}
-            {users.map((u) => (
+            {/* Real users' notes only (empty when no other real accounts exist yet) */}
+            {realNoteUsers.map((u) => (
               <div
                 key={u.id}
                 onClick={() => {
-                  const match = conversations.find((c) => c.participant.id === u.id);
+                  const match = cleanConversations.find((c) => c.participant.id === u.id);
                   if (match) setSelectedConvId(match.id);
                 }}
                 className="flex flex-col items-center gap-1 cursor-pointer group"
               >
                 <div className="relative">
-                  {/* Floating Note Bubble */}
                   <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-zinc-800 text-[10px] text-pink-300 font-medium px-2 py-0.5 rounded-full whitespace-nowrap border border-zinc-700 shadow-md max-w-[80px] truncate">
                     {u.todayVibeStatus ? u.todayVibeStatus.slice(0, 11) + '...' : 'Vibing ✨'}
                   </div>
@@ -364,69 +396,85 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
           </div>
         </div>
 
-        {/* CONVERSATION LIST */}
-        <div className="flex-1 overflow-y-auto divide-y divide-zinc-950">
-          {filteredConversations.map((conv) => {
-            const isSelected = conv.id === selectedConvId;
-            return (
-              <div
-                key={conv.id}
-                onClick={() => setSelectedConvId(conv.id)}
-                className={`flex items-center gap-3 p-3.5 cursor-pointer transition-colors ${
-                  isSelected ? 'bg-zinc-900/90' : 'hover:bg-zinc-900/50'
-                }`}
-              >
-                <div className="relative">
-                  <img
-                    src={conv.participant.avatar}
-                    alt={conv.participant.name}
-                    className="w-12 h-12 rounded-full object-cover"
-                  />
-                  <span className="absolute bottom-0 right-0 w-3 h-3 bg-green-500 border-2 border-black rounded-full" />
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-sm text-white truncate">
-                      {conv.participant.name}
-                    </span>
-                    <span className="text-[11px] text-zinc-500 shrink-0">
-                      {conv.lastMessageTimestamp}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between mt-0.5">
-                    <p
-                      className={`text-xs truncate ${
-                        conv.unreadCount > 0 ? 'text-white font-semibold' : 'text-zinc-400'
-                      }`}
-                    >
-                      {conv.lastMessage}
-                    </p>
-                    {conv.unreadCount > 0 && (
-                      <span className="w-2 h-2 rounded-full bg-pink-500 shrink-0" />
-                    )}
-                  </div>
-                </div>
+        {/* CONVERSATION LIST (Real deduplicated threads only) */}
+        <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-zinc-950 no-scrollbar">
+          {filteredConversations.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-14 px-6 text-center space-y-2">
+              <div className="w-12 h-12 rounded-full border border-zinc-800 bg-zinc-900/60 flex items-center justify-center text-zinc-400">
+                <Send size={20} className="-rotate-12" />
               </div>
-            );
-          })}
+              <p className="text-sm font-semibold text-white">No messages yet</p>
+              <p className="text-xs text-zinc-500 max-w-[230px] leading-relaxed">
+                {searchQuery.trim()
+                  ? 'No conversations match your search.'
+                  : 'Real conversations with other Movixa accounts will appear here.'}
+              </p>
+            </div>
+          ) : (
+            filteredConversations.map((conv) => {
+              const isSelected = conv.id === selectedConvId;
+              return (
+                <div
+                  key={conv.id}
+                  onClick={() => setSelectedConvId(conv.id)}
+                  className={`flex items-center gap-3 p-3.5 cursor-pointer transition-colors ${
+                    isSelected ? 'bg-zinc-900/90' : 'hover:bg-zinc-900/50'
+                  }`}
+                >
+                  <div className="relative">
+                    <img
+                      src={conv.participant.avatar}
+                      alt={conv.participant.name}
+                      className="w-12 h-12 rounded-full object-cover"
+                    />
+                    <span className="absolute bottom-0 right-0 w-3 h-3 bg-green-500 border-2 border-black rounded-full" />
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-sm text-white truncate">
+                        {conv.participant.name}
+                      </span>
+                      <span className="text-[11px] text-zinc-500 shrink-0">
+                        {conv.lastMessageTimestamp}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between mt-0.5">
+                      <p
+                        className={`text-xs truncate ${
+                          conv.unreadCount > 0 ? 'text-white font-semibold' : 'text-zinc-400'
+                        }`}
+                      >
+                        {conv.lastMessage}
+                      </p>
+                      {conv.unreadCount > 0 && (
+                        <span className="w-2 h-2 rounded-full bg-pink-500 shrink-0" />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
 
-      {/* RIGHT ACTIVE CHAT VIEW */}
+      {/* ACTIVE CHAT VIEW (Full-screen edge-to-edge) */}
       <div
-        className={`flex-1 flex flex-col bg-zinc-950 ${
-          !selectedConvId ? 'hidden md:flex' : 'flex'
+        className={`w-full h-full min-h-0 flex-1 flex-col bg-zinc-950 ${
+          !selectedConvId ? 'hidden' : 'flex'
         }`}
       >
         {activeConversation ? (
           <>
             {/* CHAT HEADER */}
-            <div className="p-3.5 border-b border-zinc-800 flex items-center justify-between bg-black/80 backdrop-blur-md">
-              <div className="flex items-center gap-3">
+            <div className="px-3.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-zinc-800 flex items-center justify-between bg-black/90 backdrop-blur-md shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
                 <button
+                  type="button"
                   onClick={() => setSelectedConvId('')}
-                  className="md:hidden text-zinc-400 hover:text-white p-1"
+                  className="text-zinc-300 hover:text-white p-1 -ml-1 rounded-full hover:bg-zinc-900 transition-colors"
+                  aria-label="Back to messages"
                 >
                   <ChevronLeft size={22} />
                 </button>

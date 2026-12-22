@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { PhoneHeader, PhoneBottomNav } from './components/Navigation';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { PhoneHeader, PhoneBottomNav, AppTab } from './components/Navigation';
 import { TodayVibesBar } from './components/TodayVibesBar';
 import { FeedPostCard } from './components/FeedPostCard';
 import { ReelsViewer } from './components/ReelsViewer';
@@ -17,20 +17,28 @@ import { SplashScreen } from './components/SplashScreen';
 import { LoginScreen } from './components/LoginScreen';
 import { ReelCreationStudio } from './components/ReelCreationStudio';
 import { StoryCreationFlow } from './components/StoryCreationFlow';
-import {
-  mockUsers,
-  initialTodayVibes,
-  initialPosts,
-  initialReels,
-  initialConversations,
-  mockHighlights,
-} from './data/mockData';
 import { LocationTag, Post, Reel, ReelDraft, TodayVibeStory, User, Conversation } from './types';
 import {
   loadPersistedSession,
   savePersistedSession,
   clearPersistedSession,
 } from './utils/movixaAuth';
+import {
+  deduplicateConversations,
+  getCanonicalThreadId,
+  isFakeAccountId,
+  isFakeUsername,
+  loadPersistedConversations,
+  savePersistedConversations,
+  loadPersistedUserContent,
+  savePersistedUserContent,
+} from './utils/movixaMessages';
+import {
+  exitAndroidApp,
+  registerBackNavigation,
+  useBackHandler,
+} from './utils/backNavigation';
+import { audioFocusManager } from './utils/audioFocusManager';
 import {
   EngagementSnapshot,
   subscribeEngagement,
@@ -44,9 +52,6 @@ import {
   markAllNotificationsReadInDb,
 } from './utils/movixaEngagement';
 import {
-  Wifi,
-  Battery,
-  Signal,
   Smartphone,
   Maximize2,
   LogOut,
@@ -67,19 +72,34 @@ export default function App() {
   const [appStage, setAppStage] = useState<'splash' | 'login' | 'app'>('splash');
   const [isPhoneFrame, setIsPhoneFrame] = useState(true);
 
-  // Navigation tab inside the app
-  const [currentTab, setCurrentTab] = useState<'home' | 'explore' | 'reels' | 'messages' | 'profile'>('home');
+  // Navigation tab inside the app + history stack for step-by-step back navigation
+  const [currentTab, setCurrentTab] = useState<AppTab>('home');
+  const [tabHistory, setTabHistory] = useState<AppTab[]>([]);
+  const [exitToast, setExitToast] = useState(false);
+  const lastBackPressRef = useRef<number>(0);
+  const exitToastTimerRef = useRef<number | null>(null);
 
   // Core Data States (hydrate persisted non-sensitive session across refreshes & offline)
   const [user, setUser] = useState<User | null>(() => loadPersistedSession()?.user ?? null);
   const [loginResetKey, setLoginResetKey] = useState(0);
-  const [users] = useState<User[]>(mockUsers);
-  const [stories, setStories] = useState<TodayVibeStory[]>(initialTodayVibes);
-  const [basePosts, setBasePosts] = useState<Post[]>(initialPosts);
-  const [baseReels, setBaseReels] = useState<Reel[]>(initialReels);
+  const [stories, setStories] = useState<TodayVibeStory[]>(() => {
+    const initial = loadPersistedSession()?.user;
+    return initial ? loadPersistedUserContent(initial.id).stories : [];
+  });
+  const [basePosts, setBasePosts] = useState<Post[]>(() => {
+    const initial = loadPersistedSession()?.user;
+    return initial ? loadPersistedUserContent(initial.id).posts : [];
+  });
+  const [baseReels, setBaseReels] = useState<Reel[]>(() => {
+    const initial = loadPersistedSession()?.user;
+    return initial ? loadPersistedUserContent(initial.id).reels : [];
+  });
   const [savedPostIds, setSavedPostIds] = useState<Set<string>>(() => new Set());
   const [savedReelIds, setSavedReelIds] = useState<Set<string>>(() => new Set());
-  const [conversations, setConversations] = useState<Conversation[]>(initialConversations);
+  const [conversations, setConversations] = useState<Conversation[]>(() => {
+    const initial = loadPersistedSession()?.user;
+    return initial ? loadPersistedConversations(initial.id) : [];
+  });
   const [engagement, setEngagement] = useState<EngagementSnapshot>(EMPTY_ENGAGEMENT);
 
   // Modals & Drawers
@@ -149,6 +169,93 @@ export default function App() {
     }
   }, [user]);
 
+  // Persist user-created real stories/posts/reels per account (never mock seeds)
+  useEffect(() => {
+    if (!user?.id) return;
+    savePersistedUserContent(user.id, {
+      stories,
+      posts: basePosts,
+      reels: baseReels,
+    });
+  }, [user?.id, stories, basePosts, baseReels]);
+
+  // Persist deduplicated real conversations per account
+  useEffect(() => {
+    if (!user?.id) return;
+    savePersistedConversations(user.id, conversations);
+  }, [user?.id, conversations]);
+
+  // Tab navigation helper pushing history stack for Android step-by-step back
+  const navigateToTab = useCallback(
+    (nextTab: AppTab) => {
+      if (nextTab === currentTab) return;
+      audioFocusManager.stopAll();
+      setTabHistory((prev) => {
+        const trimmed = prev[prev.length - 1] === currentTab ? prev : [...prev, currentTab];
+        return trimmed.slice(-20);
+      });
+      setCurrentTab(nextTab);
+    },
+    [currentTab]
+  );
+
+  // Register top-level modal / overlay back handlers (LIFO)
+  useBackHandler(activeStoryIndex !== null, () => setActiveStoryIndex(null), 20);
+  useBackHandler(showCreateModal, () => setShowCreateModal(false), 20);
+  useBackHandler(showStoryCreator, () => setShowStoryCreator(false), 20);
+  useBackHandler(showReelStudio, () => setShowReelStudio(false), 20);
+  useBackHandler(commentTargetId !== null, () => setCommentTargetId(null), 20);
+  useBackHandler(shareTarget !== null, () => setShareTarget(null), 20);
+  useBackHandler(showNotificationsModal, () => setShowNotificationsModal(false), 20);
+  useBackHandler(showEditProfileModal, () => setShowEditProfileModal(false), 20);
+  useBackHandler(viewedUser !== null, () => setViewedUser(null), 20);
+
+  // Global Android hardware/edge-swipe back listener
+  useEffect(() => {
+    const unsub = registerBackNavigation(() => {
+      if (appStage !== 'app' || !user) {
+        return;
+      }
+
+      if (tabHistory.length > 0) {
+        audioFocusManager.stopAll();
+        const prevTab = tabHistory[tabHistory.length - 1];
+        setTabHistory((prev) => prev.slice(0, -1));
+        setCurrentTab(prevTab);
+        return;
+      }
+
+      if (currentTab !== 'home') {
+        audioFocusManager.stopAll();
+        setCurrentTab('home');
+        return;
+      }
+
+      // Already on Home tab with an empty back stack: require double-back to exit
+      const now = Date.now();
+      if (now - lastBackPressRef.current < 2000) {
+        exitAndroidApp();
+        return;
+      }
+      lastBackPressRef.current = now;
+      setExitToast(true);
+      if (exitToastTimerRef.current) {
+        window.clearTimeout(exitToastTimerRef.current);
+      }
+      exitToastTimerRef.current = window.setTimeout(() => {
+        setExitToast(false);
+      }, 2000);
+    });
+
+    return () => {
+      unsub();
+      if (exitToastTimerRef.current) {
+        window.clearTimeout(exitToastTimerRef.current);
+        exitToastTimerRef.current = null;
+      }
+    };
+  }, [appStage, user, tabHistory, currentTab]);
+
   // Subscribe to real Firestore engagement records (zero simulated timers or fake counters)
   useEffect(() => {
     if (!user?.id) {
@@ -198,17 +305,39 @@ export default function App() {
     [engagement.follows]
   );
 
-  // Known user directory merged with actors seen in notifications for Follow lists
+  // Known real user directory strictly from authenticated user & real Firestore activity (never mock users)
   const knownUsersMap = useMemo(() => {
     const map = new Map<string, User>();
-    users.forEach((u) => map.set(u.id, u));
+    if (user && !isFakeAccountId(user.id) && !isFakeUsername(user.username)) {
+      map.set(user.id, user);
+    }
     engagement.notifications.forEach((n) => {
-      if (n.user?.id && !map.has(n.user.id)) {
+      if (
+        n.user?.id &&
+        !isFakeAccountId(n.user.id) &&
+        !isFakeUsername(n.user.username) &&
+        !map.has(n.user.id)
+      ) {
         map.set(n.user.id, n.user);
       }
     });
+    conversations.forEach((c) => {
+      if (
+        c.participant?.id &&
+        !isFakeAccountId(c.participant.id) &&
+        !isFakeUsername(c.participant.username) &&
+        !map.has(c.participant.id)
+      ) {
+        map.set(c.participant.id, c.participant);
+      }
+    });
     basePosts.forEach((p) => {
-      if (p.userId && !map.has(p.userId)) {
+      if (
+        p.userId &&
+        !isFakeAccountId(p.userId) &&
+        !isFakeUsername(p.username) &&
+        !map.has(p.userId)
+      ) {
         map.set(p.userId, {
           id: p.userId,
           username: p.username,
@@ -223,7 +352,12 @@ export default function App() {
       }
     });
     baseReels.forEach((r) => {
-      if (r.userId && !map.has(r.userId)) {
+      if (
+        r.userId &&
+        !isFakeAccountId(r.userId) &&
+        !isFakeUsername(r.username) &&
+        !map.has(r.userId)
+      ) {
         map.set(r.userId, {
           id: r.userId,
           username: r.username,
@@ -238,7 +372,18 @@ export default function App() {
       }
     });
     return map;
-  }, [users, engagement.notifications, basePosts, baseReels]);
+  }, [user, engagement.notifications, conversations, basePosts, baseReels]);
+
+  // Real other accounts discovered from Firestore (empty array when none exist yet)
+  const users = useMemo<User[]>(() => {
+    const list: User[] = [];
+    knownUsersMap.forEach((u) => {
+      if (!user || u.id !== user.id) {
+        list.push(u);
+      }
+    });
+    return list;
+  }, [knownUsersMap, user]);
 
   const followersUsers = useMemo(() => {
     const list: User[] = [];
@@ -387,6 +532,7 @@ export default function App() {
       if (!user || !text.trim()) return;
       const post = posts.find((p) => p.id === targetId);
       if (post) {
+        if (post.commentsDisabled) return;
         createRealComment(user, post, 'post', text).catch((err) => {
           console.error('Comment creation failed:', err);
         });
@@ -454,7 +600,7 @@ export default function App() {
     });
   }, [engagement.notifications]);
 
-  // Direct Message Sending
+  // Direct Message Sending (strictly deduplicated by canonical threadId / participantId)
   const handleSendMessage = (conversationId: string, text: string, mediaUrl?: string) => {
     if (!user) return;
     const newMsg = {
@@ -468,83 +614,112 @@ export default function App() {
     };
 
     setConversations((prev) =>
-      prev.map((conv) => {
-        if (conv.id === conversationId) {
-          return {
-            ...conv,
-            lastMessage: text,
-            lastMessageTimestamp: 'Just now',
-            messages: [...conv.messages, newMsg],
-          };
-        }
-        return conv;
-      })
+      deduplicateConversations(
+        prev.map((conv) => {
+          if (conv.id === conversationId) {
+            return {
+              ...conv,
+              lastMessage: text,
+              lastMessageTimestamp: 'Just now',
+              messages: [...conv.messages, newMsg],
+            };
+          }
+          return conv;
+        }),
+        user.id
+      )
     );
   };
 
   const handleReactMessage = (conversationId: string, messageId: string, emoji: string) => {
+    if (!user) return;
     setConversations((prev) =>
-      prev.map((conv) => {
-        if (conv.id === conversationId) {
-          return {
-            ...conv,
-            messages: conv.messages.map((m) =>
-              m.id === messageId ? { ...m, reaction: emoji } : m
-            ),
-          };
-        }
-        return conv;
-      })
+      deduplicateConversations(
+        prev.map((conv) => {
+          if (conv.id === conversationId) {
+            return {
+              ...conv,
+              messages: conv.messages.map((m) =>
+                m.id === messageId ? { ...m, reaction: emoji } : m
+              ),
+            };
+          }
+          return conv;
+        }),
+        user.id
+      )
     );
   };
 
-  const handleSendDMFromShare = (recipientId: string, text: string, mediaUrl?: string) => {
-    let conv = conversations.find((c) => c.participant.id === recipientId);
-    if (!conv) {
-      const recipient = users.find((u) => u.id === recipientId);
-      if (recipient) {
-        const newConv: Conversation = {
-          id: `conv_${Date.now()}`,
-          participant: recipient,
-          lastMessage: text,
-          lastMessageTimestamp: 'Just now',
-          unreadCount: 0,
-          messages: [],
-        };
-        conv = newConv;
-        setConversations((prev) => [newConv, ...prev]);
-      }
+  const upsertConversationWithUser = (recipient: User, text: string, mediaUrl?: string) => {
+    if (!user || isFakeAccountId(recipient.id) || isFakeUsername(recipient.username) || recipient.id === user.id) {
+      return;
     }
-    if (conv) {
-      handleSendMessage(conv.id, text, mediaUrl);
+    const threadId = getCanonicalThreadId(user.id, recipient.id);
+    const newMsg = {
+      id: `msg_${Date.now()}`,
+      conversationId: threadId,
+      senderId: user.id,
+      text,
+      mediaUrl,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      isRead: true,
+    };
+
+    setConversations((prev) => {
+      const cleaned = deduplicateConversations(prev, user.id);
+      const existingIdx = cleaned.findIndex(
+        (c) => c.id === threadId || c.participant.id === recipient.id
+      );
+      if (existingIdx !== -1) {
+        const updated = cleaned.map((c, idx) =>
+          idx === existingIdx
+            ? {
+                ...c,
+                id: threadId,
+                lastMessage: text,
+                lastMessageTimestamp: 'Just now',
+                messages: [...c.messages, newMsg],
+              }
+            : c
+        );
+        return deduplicateConversations(updated, user.id);
+      }
+
+      const newConv: Conversation = {
+        id: threadId,
+        participant: recipient,
+        lastMessage: text,
+        lastMessageTimestamp: 'Just now',
+        unreadCount: 0,
+        messages: [newMsg],
+      };
+      return deduplicateConversations([...cleaned, newConv], user.id);
+    });
+  };
+
+  const handleSendDMFromShare = (recipientId: string, text: string, mediaUrl?: string) => {
+    const recipient = knownUsersMap.get(recipientId);
+    if (recipient) {
+      upsertConversationWithUser(recipient, text, mediaUrl);
     }
     setShareTarget(null);
   };
 
   const handleStoryReply = (story: TodayVibeStory, text: string) => {
-    let conv = conversations.find((c) => c.participant.username === story.username);
-    if (!conv) {
-      const creator = users.find((u) => u.username === story.username);
-      if (creator) {
-        conv = {
-          id: `conv_${Date.now()}`,
-          participant: creator,
-          lastMessage: `Replied to Today Vibe: "${text}"`,
-          lastMessageTimestamp: 'Just now',
-          unreadCount: 0,
-          messages: [],
-        };
-        setConversations((prev) => [conv!, ...prev]);
-      }
-    }
-    if (conv) {
-      handleSendMessage(conv.id, `Replied to Today Vibe: "${text}"`, story.mediaUrl);
+    const creator = users.find((u) => u.username === story.username || u.id === story.userId);
+    if (creator) {
+      upsertConversationWithUser(
+        creator,
+        `Replied to Today Vibe: "${text}"`,
+        story.mediaUrl
+      );
     }
   };
 
   const handleLocationSelect = (loc: LocationTag) => {
     setSelectedMapLocation(loc);
-    setCurrentTab('explore');
+    navigateToTab('explore');
   };
 
   const unreadMessagesTotal = conversations.reduce((acc, c) => acc + c.unreadCount, 0);
@@ -552,17 +727,29 @@ export default function App() {
 
   const handleUserLogin = (loggedInUser: User) => {
     savePersistedSession(loggedInUser);
+    const persistedContent = loadPersistedUserContent(loggedInUser.id);
     setUser(loggedInUser);
+    setStories(persistedContent.stories);
+    setBasePosts(persistedContent.posts);
+    setBaseReels(persistedContent.reels);
+    setConversations(loadPersistedConversations(loggedInUser.id));
+    setTabHistory([]);
     setAppStage('app');
     setCurrentTab('home');
   };
 
   const handleUserLogout = () => {
+    audioFocusManager.stopAll();
     clearPersistedSession();
     setUser(null);
     setEngagement(EMPTY_ENGAGEMENT);
+    setStories([]);
+    setBasePosts([]);
+    setBaseReels([]);
+    setConversations([]);
     setSavedPostIds(new Set());
     setSavedReelIds(new Set());
+    setTabHistory([]);
     setCurrentTab('home');
     setActiveStoryIndex(null);
     setShowCreateModal(false);
@@ -574,14 +761,52 @@ export default function App() {
     setShowEditProfileModal(false);
     setViewedUser(null);
     setSelectedMapLocation(null);
+    setExitToast(false);
     setLoginResetKey((k) => k + 1);
     setAppStage('login');
+  };
+
+  const isComposerOpen = showCreateModal || showStoryCreator || showReelStudio;
+  const isMediaOverlayOpen =
+    isComposerOpen ||
+    activeStoryIndex !== null ||
+    commentTargetId !== null ||
+    shareTarget !== null ||
+    showNotificationsModal ||
+    showEditProfileModal ||
+    viewedUser !== null;
+
+  // Hard-stop Reels/Feed audio immediately whenever Story or any overlay opens
+  useEffect(() => {
+    if (activeStoryIndex !== null) {
+      audioFocusManager.stopChannel('reels');
+      audioFocusManager.stopChannel('feed');
+    } else if (isComposerOpen) {
+      audioFocusManager.stopChannel('reels');
+      audioFocusManager.stopChannel('feed');
+      audioFocusManager.stopChannel('story');
+    }
+  }, [activeStoryIndex, isComposerOpen]);
+
+  const handleComposerSwitchMode = (mode: 'post' | 'story' | 'instant' | 'reel') => {
+    audioFocusManager.stopAll();
+    setShowCreateModal(false);
+    setShowStoryCreator(false);
+    setShowReelStudio(false);
+    if (mode === 'post' || mode === 'instant') {
+      setCreateModalTab('post');
+      setShowCreateModal(true);
+    } else if (mode === 'story') {
+      setShowStoryCreator(true);
+    } else if (mode === 'reel') {
+      setShowReelStudio(true);
+    }
   };
 
   return (
     <div className="min-h-screen bg-zinc-950 text-white flex flex-col items-center justify-center relative font-sans selection:bg-pink-500 selection:text-white">
       {/* GOOGLE MAPS PLATFORM QUOTA NOTICE (Section 8 Case A) */}
-      {quotaExceeded && (
+      {quotaExceeded && !isComposerOpen && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 text-xs text-center sticky top-0 z-50 shadow-sm w-full">
           <span>
             Google Maps Platform quota reached. If you are the app owner, visit{' '}
@@ -599,61 +824,50 @@ export default function App() {
       )}
 
       {/* TOP BAR CONTROLS (Desktop Viewport Toggle & User Switch) */}
-      <div className="hidden md:flex items-center justify-between w-full max-w-4xl px-4 py-2 text-xs text-zinc-400 select-none">
-        <div className="flex items-center gap-2">
-          <span className="font-instagram text-2xl text-pink-400">Movixa</span>
-          <span className="text-[11px] bg-zinc-900 border border-zinc-800 px-2.5 py-0.5 rounded-full text-zinc-300">
-            Fresh & Clean Phone Screen 📱
-          </span>
-        </div>
+      {!isComposerOpen && (
+        <div className="hidden md:flex items-center justify-between w-full max-w-4xl px-4 py-2 text-xs text-zinc-400 select-none">
+          <div className="flex items-center gap-2">
+            <span className="font-instagram text-2xl text-pink-400">Movixa</span>
+            <span className="text-[11px] bg-zinc-900 border border-zinc-800 px-2.5 py-0.5 rounded-full text-zinc-300">
+              Fresh & Clean Phone Screen 📱
+            </span>
+          </div>
 
-        <div className="flex items-center gap-3">
-          {appStage === 'app' && user && (
+          <div className="flex items-center gap-3">
+            {appStage === 'app' && user && (
+              <button
+                onClick={handleUserLogout}
+                className="flex items-center gap-1.5 px-3 py-1 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white rounded-lg border border-zinc-800 transition-colors"
+              >
+                <LogOut size={13} />
+                <span>Log out</span>
+              </button>
+            )}
+
             <button
-              onClick={handleUserLogout}
+              onClick={() => setIsPhoneFrame(!isPhoneFrame)}
               className="flex items-center gap-1.5 px-3 py-1 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white rounded-lg border border-zinc-800 transition-colors"
+              title="Toggle Viewport Size"
             >
-              <LogOut size={13} />
-              <span>Log out</span>
+              {isPhoneFrame ? <Maximize2 size={13} /> : <Smartphone size={13} />}
+              <span>{isPhoneFrame ? 'Expand' : 'Phone Frame'}</span>
             </button>
-          )}
-
-          <button
-            onClick={() => setIsPhoneFrame(!isPhoneFrame)}
-            className="flex items-center gap-1.5 px-3 py-1 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white rounded-lg border border-zinc-800 transition-colors"
-            title="Toggle Viewport Size"
-          >
-            {isPhoneFrame ? <Maximize2 size={13} /> : <Smartphone size={13} />}
-            <span>{isPhoneFrame ? 'Expand' : 'Phone Frame'}</span>
-          </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* PURE PHONE CONTAINER (Instagram Mobile Device View - No Screen Overflow, Fixed Bottom Bar) */}
       <div
-        className={`w-full bg-black relative flex flex-col overflow-hidden transition-all duration-300 h-screen h-[100dvh] md:h-auto ${
-          isPhoneFrame
-            ? 'md:w-[415px] md:h-[860px] md:rounded-[44px] md:border-[9px] md:border-zinc-800 md:shadow-[0_0_60px_rgba(0,0,0,0.9),0_0_30px_rgba(236,72,153,0.15)] md:ring-1 md:ring-white/10'
-            : 'max-w-xl md:h-[90vh] md:rounded-3xl md:border md:border-zinc-800'
-        }`}
+        className={
+          isComposerOpen
+            ? 'w-full h-[100dvh] bg-black overflow-hidden'
+            : `w-full bg-black relative flex flex-col overflow-hidden transition-all duration-300 h-screen h-[100dvh] md:h-auto ${
+                isPhoneFrame
+                  ? 'md:w-[415px] md:h-[860px] md:rounded-[44px] md:border-[9px] md:border-zinc-800 md:shadow-[0_0_60px_rgba(0,0,0,0.9),0_0_30px_rgba(236,72,153,0.15)] md:ring-1 md:ring-white/10'
+                  : 'max-w-xl md:h-[90vh] md:rounded-3xl md:border md:border-zinc-800'
+              }`
+        }
       >
-        {/* PHONE TOP STATUS BAR & DYNAMIC ISLAND */}
-        <div className="w-full bg-black shrink-0 px-6 pt-3 pb-1 flex items-center justify-between text-xs text-white select-none z-50">
-          <span className="font-semibold text-xs tracking-tight">9:41</span>
-
-          {/* Dynamic Island Notch */}
-          <div className="w-24 h-4 bg-black rounded-full border border-zinc-800 flex items-center justify-center gap-2 px-2 shadow-inner">
-            <span className="w-2.5 h-2.5 bg-zinc-900 rounded-full border border-zinc-700/60" />
-            <span className="w-2 h-2 bg-pink-500/80 rounded-full animate-pulse" />
-          </div>
-
-          <div className="flex items-center gap-1.5 text-zinc-300">
-            <Signal size={12} />
-            <Wifi size={12} />
-            <Battery size={13} className="text-white" />
-          </div>
-        </div>
-
         {/* 1. SPLASH SCREEN STAGE (Shows Movixa animated logo when app opens) */}
         {appStage === 'splash' && (
           <SplashScreen
@@ -677,17 +891,17 @@ export default function App() {
         )}
 
         {/* 3. MAIN APP STAGE (Home, Reels, Messages, Search, Profile) */}
-        {appStage === 'app' && user && (
+        {appStage === 'app' && user && !isComposerOpen && (
           <div className="flex-1 flex flex-col min-h-0 bg-black relative overflow-hidden">
-            {/* Fixed Top Header on main feed tabs; Profile renders its own Instagram Profile top bar */}
-            {currentTab !== 'profile' && (
+            {/* Fixed Top Header on main feed tabs; Profile and Messages render their own top headers */}
+            {currentTab !== 'profile' && currentTab !== 'messages' && (
               <PhoneHeader
                 onOpenNotifications={() => setShowNotificationsModal(true)}
                 onOpenCreate={() => {
                   setCreateModalTab('post');
                   setShowCreateModal(true);
                 }}
-                onHomeClick={() => setCurrentTab('home')}
+                onHomeClick={() => navigateToTab('home')}
                 unreadNotificationsCount={unreadNotificationsTotal}
               />
             )}
@@ -712,22 +926,55 @@ export default function App() {
                     onCreateVibe={() => setShowStoryCreator(true)}
                   />
 
-                  {/* Feed Posts */}
-                  <div className="divide-y divide-zinc-900">
-                    {posts.map((post) => (
-                      <FeedPostCard
-                        key={post.id}
-                        post={post}
-                        currentUser={user}
-                        onLike={handleLikePost}
-                        onSave={handleSavePost}
-                        onOpenComments={(p) => setCommentTargetId(p.id)}
-                        onShare={(p) => setShareTarget(p)}
-                        onSelectLocation={handleLocationSelect}
-                        onAddComment={handleAddComment}
-                      />
-                    ))}
-                  </div>
+                  {/* Feed Posts (Excludes profile-only & future scheduled posts) */}
+                  {posts.filter(
+                    (p) =>
+                      !p.postOnlyToProfile &&
+                      (!p.scheduledAt || new Date(p.scheduledAt).getTime() <= Date.now())
+                  ).length === 0 ? (
+                    <div className="py-20 px-6 text-center space-y-3">
+                      <div className="w-14 h-14 mx-auto rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-pink-400">
+                        <Sparkles size={24} />
+                      </div>
+                      <h3 className="text-base font-bold text-white">Welcome to Movixa</h3>
+                      <p className="text-xs text-zinc-400 max-w-xs mx-auto leading-relaxed">
+                        No posts yet. Tap the <span className="text-white font-semibold">+</span> button above to share your first photo, Story, or Reel.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreateModalTab('post');
+                          setShowCreateModal(true);
+                        }}
+                        className="px-4 py-2 bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white text-xs font-semibold rounded-xl shadow transition-all"
+                      >
+                        Create first post
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-zinc-900">
+                      {posts
+                        .filter(
+                          (p) =>
+                            !p.postOnlyToProfile &&
+                            (!p.scheduledAt || new Date(p.scheduledAt).getTime() <= Date.now())
+                        )
+                        .map((post) => (
+                          <FeedPostCard
+                            key={post.id}
+                            post={post}
+                            currentUser={user}
+                            onLike={handleLikePost}
+                            onSave={handleSavePost}
+                            onOpenComments={(p) => setCommentTargetId(p.id)}
+                            onShare={(p) => setShareTarget(p)}
+                            onSelectLocation={handleLocationSelect}
+                            onAddComment={handleAddComment}
+                            isSuspended={isMediaOverlayOpen}
+                          />
+                        ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -745,6 +992,7 @@ export default function App() {
                     onOpenComments={(r) => setCommentTargetId(r.id)}
                     onShareReel={(r) => setShareTarget(r)}
                     onCreateReel={() => setShowReelStudio(true)}
+                    isSuspended={isMediaOverlayOpen}
                     onDeleteReel={(reelId) =>
                       setBaseReels((prev) => prev.filter((r) => r.id !== reelId))
                     }
@@ -762,7 +1010,7 @@ export default function App() {
                         postsCount: 0,
                       };
                       if (found.id === user.id) {
-                        setCurrentTab('profile');
+                        navigateToTab('profile');
                       } else {
                         setViewedUser(found);
                       }
@@ -780,7 +1028,7 @@ export default function App() {
                     stories={stories}
                     initialLocation={selectedMapLocation}
                     onOpenPost={(p) => setCommentTargetId(p.id)}
-                    onOpenReel={() => setCurrentTab('reels')}
+                    onOpenReel={() => navigateToTab('reels')}
                     onOpenStory={(s) => {
                       const idx = stories.findIndex((st) => st.id === s.id);
                       if (idx !== -1) setActiveStoryIndex(idx);
@@ -812,7 +1060,7 @@ export default function App() {
                     currentUser={user}
                     posts={posts}
                     reels={reels}
-                    highlights={mockHighlights}
+                    highlights={[]}
                     allUsers={users}
                     followersUsers={followersUsers}
                     followingUsers={followingUsers}
@@ -824,7 +1072,7 @@ export default function App() {
                     onToggleFollow={handleToggleFollow}
                     onOpenEditProfile={() => setShowEditProfileModal(true)}
                     onOpenPost={(p) => setCommentTargetId(p.id)}
-                    onOpenReel={() => setCurrentTab('reels')}
+                    onOpenReel={() => navigateToTab('reels')}
                     onCreatePost={() => {
                       setCreateModalTab('post');
                       setShowCreateModal(true);
@@ -843,20 +1091,29 @@ export default function App() {
               )}
             </div>
 
+            {/* Double-back-to-exit toast (only on Home tab with empty back stack) */}
+            {exitToast && (
+              <div className="pointer-events-none fixed bottom-20 left-1/2 -translate-x-1/2 z-50 bg-zinc-900/95 border border-zinc-700 text-white text-xs font-medium px-4 py-2 rounded-full shadow-2xl animate-in fade-in duration-150">
+                Press back again to exit
+              </div>
+            )}
+
             {/* Bottom 5-Tab Navigation Bar (Home, Reels, Messages, Search, Profile) */}
             <PhoneBottomNav
               currentTab={currentTab}
-              setCurrentTab={setCurrentTab}
+              setCurrentTab={navigateToTab}
               currentUser={user}
               unreadMessagesCount={unreadMessagesTotal}
             />
           </div>
         )}
 
-        {/* PHONE BOTTOM HOME INDICATOR BAR */}
-        <div className="w-full bg-black py-1.5 flex justify-center shrink-0 select-none">
-          <div className="w-32 h-1 bg-zinc-600 rounded-full" />
-        </div>
+        {/* PHONE BOTTOM HOME INDICATOR BAR (Desktop phone frame preview only) */}
+        {!isComposerOpen && isPhoneFrame && currentTab !== 'messages' && (
+          <div className="hidden md:flex w-full bg-black py-1.5 justify-center shrink-0 select-none">
+            <div className="w-32 h-1 bg-zinc-600 rounded-full" />
+          </div>
+        )}
       </div>
 
       {/* FULL-SCREEN STORY VIEWER MODAL */}
@@ -874,19 +1131,18 @@ export default function App() {
       {showCreateModal && user && (
         <CreateModal
           currentUser={user}
+          users={users}
           initialTab={createModalTab}
           onClose={() => setShowCreateModal(false)}
           onAddStory={(newStory) => {
             setStories((prev) => [newStory, ...prev]);
-            setActiveStoryIndex(0);
           }}
           onAddPost={(newPost) => {
             setBasePosts((prev) => [newPost, ...prev]);
-            setCurrentTab('home');
+            setCurrentTab(newPost.postOnlyToProfile ? 'profile' : 'home');
           }}
           onAddReel={(newReel) => {
             setBaseReels((prev) => [newReel, ...prev]);
-            setCurrentTab('reels');
           }}
           onUpdateStatusNote={(note, emoji) => {
             setUser((prev) =>
@@ -921,6 +1177,7 @@ export default function App() {
             setShowStoryCreator(false);
             setCurrentTab('home');
           }}
+          onSwitchMode={handleComposerSwitchMode}
         />
       )}
 
@@ -937,6 +1194,7 @@ export default function App() {
           savedDrafts={savedDrafts}
           onSaveDraft={handleSaveDraft}
           onDeleteDraft={handleDeleteDraft}
+          onSwitchMode={handleComposerSwitchMode}
         />
       )}
 
@@ -1000,23 +1258,28 @@ export default function App() {
           onOpenPost={(p) => setCommentTargetId(p.id)}
           onOpenReel={() => {
             setViewedUser(null);
-            setCurrentTab('reels');
+            navigateToTab('reels');
           }}
           onOpenDirectChat={(u) => {
             setViewedUser(null);
-            let conv = conversations.find((c) => c.participant.id === u.id);
-            if (!conv) {
-              const newConv: Conversation = {
-                id: `conv_${Date.now()}`,
-                participant: u,
-                lastMessage: 'Started a chat',
-                lastMessageTimestamp: 'Just now',
-                unreadCount: 0,
-                messages: [],
-              };
-              setConversations((prev) => [newConv, ...prev]);
+            if (!isFakeAccountId(u.id) && !isFakeUsername(u.username) && u.id !== user.id) {
+              const threadId = getCanonicalThreadId(user.id, u.id);
+              setConversations((prev) => {
+                const cleaned = deduplicateConversations(prev, user.id);
+                const exists = cleaned.some((c) => c.id === threadId || c.participant.id === u.id);
+                if (exists) return cleaned;
+                const newConv: Conversation = {
+                  id: threadId,
+                  participant: u,
+                  lastMessage: 'Started a chat',
+                  lastMessageTimestamp: 'Just now',
+                  unreadCount: 0,
+                  messages: [],
+                };
+                return deduplicateConversations([...cleaned, newConv], user.id);
+              });
             }
-            setCurrentTab('messages');
+            navigateToTab('messages');
           }}
           onToggleFollow={handleToggleFollow}
         />

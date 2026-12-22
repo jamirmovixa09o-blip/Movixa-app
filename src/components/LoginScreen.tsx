@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { User } from '../types';
 import { loginAccount, signUpAccount } from '../utils/movixaAuth';
+import { useBackHandler } from '../utils/backNavigation';
 import confetti from 'canvas-confetti';
 
 interface LoginScreenProps {
@@ -54,6 +55,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
     setShowSignUpPassword(false);
     setSignUpError(null);
   };
+
+  useBackHandler(showSignUpModal, () => {
+    resetSignUpFields();
+    setShowSignUpModal(false);
+  }, 30);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

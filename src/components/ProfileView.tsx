@@ -22,6 +22,7 @@ import {
 import { User, Post, Reel, HighlightItem } from '../types';
 import { FollowersListModal } from './FollowersListModal';
 import { SettingsAndActivity, SettingsDetailId } from './SettingsAndActivity';
+import { useBackHandler } from '../utils/backNavigation';
 
 interface ProfileViewProps {
   currentUser: User;
@@ -92,6 +93,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   useEffect(() => {
     setIsAccountPrivate(Boolean(currentUser.isPrivate));
   }, [currentUser.isPrivate]);
+
+  useBackHandler(showFollowersModal, () => setShowFollowersModal(false), 30);
+  useBackHandler(showAccountSheet, () => setShowAccountSheet(false), 30);
+  useBackHandler(showCreateSheet, () => setShowCreateSheet(false), 30);
+  useBackHandler(showSettingsScreen, () => {
+    setShowSettingsScreen(false);
+    setSettingsInitialDetail(null);
+  }, 20);
 
   const myPosts = posts.filter((p) => p.userId === currentUser.id);
   const myReels = reels.filter((r) => r.userId === currentUser.id);

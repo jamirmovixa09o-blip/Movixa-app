@@ -23,7 +23,7 @@ export const PhoneHeader: React.FC<HeaderProps> = ({
   unreadNotificationsCount,
 }) => {
   return (
-    <header className="sticky top-0 left-0 right-0 z-40 bg-black/95 backdrop-blur-md border-b border-zinc-800/80 px-4 py-2.5 grid grid-cols-3 items-center select-none shrink-0">
+    <header className="sticky top-0 left-0 right-0 z-40 bg-black/95 backdrop-blur-md border-b border-zinc-800/80 px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 grid grid-cols-3 items-center select-none shrink-0">
       {/* Left: Create (+) Button */}
       <div className="flex items-center justify-start">
         <button
@@ -97,7 +97,7 @@ export const PhoneBottomNav: React.FC<BottomNavProps> = ({
   return (
     <nav
       aria-label="Main navigation"
-      className="sticky bottom-0 left-0 right-0 z-40 bg-black/95 backdrop-blur-md border-t border-zinc-800/90 px-2 py-1.5 flex items-center justify-around select-none shrink-0 shadow-[0_-4px_20px_rgba(0,0,0,0.85)]"
+      className="sticky bottom-0 left-0 right-0 z-40 bg-black/95 backdrop-blur-md border-t border-zinc-800/90 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center justify-around select-none shrink-0 shadow-[0_-4px_20px_rgba(0,0,0,0.85)]"
     >
       {/* 1. Home */}
       <button

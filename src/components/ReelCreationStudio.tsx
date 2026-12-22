@@ -34,6 +34,8 @@ import {
 import { LocationTag, Reel, ReelDraft, User } from '../types';
 import { musicTrackLibrary, MusicTrackItem, popularLocations } from '../data/mockData';
 import { StoryMusicPickerModal } from './StoryMusicPickerModal';
+import { useBackHandler } from '../utils/backNavigation';
+import { audioFocusManager } from '../utils/audioFocusManager';
 import confetti from 'canvas-confetti';
 
 interface ReelCreationStudioProps {
@@ -43,6 +45,7 @@ interface ReelCreationStudioProps {
   savedDrafts: ReelDraft[];
   onSaveDraft: (draft: ReelDraft) => void;
   onDeleteDraft: (draftId: string) => void;
+  onSwitchMode?: (mode: 'post' | 'story' | 'instant' | 'reel') => void;
 }
 
 const defaultVideoClips = [
@@ -95,6 +98,7 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
   savedDrafts,
   onSaveDraft,
   onDeleteDraft,
+  onSwitchMode,
 }) => {
   // Studio Screen Phase: 'record' -> 'edit' -> 'share'
   const [phase, setPhase] = useState<'record' | 'edit' | 'share'>('edit');
@@ -154,6 +158,13 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
 
+  useBackHandler(showMusicModal, () => setShowMusicModal(false), 30);
+  useBackHandler(showVolumeModal, () => setShowVolumeModal(false), 30);
+  useBackHandler(showFilterModal, () => setShowFilterModal(false), 30);
+  useBackHandler(showStickerModal, () => setShowStickerModal(false), 30);
+  useBackHandler(showTextModal, () => setShowTextModal(false), 30);
+  useBackHandler(showDraftsModal, () => setShowDraftsModal(false), 30);
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -162,12 +173,48 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
 
   const currentClip = clips[activeClipIndex] || clips[0];
 
-  // REAL AUDIO SYNTHESIS FOR REELS STUDIO PREVIEW
+  const stopStudioAudio = React.useCallback(() => {
+    if (musicIntervalRef.current) {
+      clearInterval(musicIntervalRef.current);
+      musicIntervalRef.current = null;
+    }
+    if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
+      audioCtxRef.current.suspend().catch(() => {});
+    }
+    if (videoRef.current) {
+      videoRef.current.pause();
+    }
+  }, []);
+
   useEffect(() => {
-    if (isMuted || !isPlaying || musicVolume === 0) {
-      if (musicIntervalRef.current) clearInterval(musicIntervalRef.current);
+    const unregister = audioFocusManager.register('reels', 'reel_studio_audio', stopStudioAudio);
+    return () => {
+      unregister();
+      stopStudioAudio();
+      if (audioCtxRef.current) {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+    };
+  }, [stopStudioAudio]);
+
+  // REAL AUDIO SYNTHESIS FOR REELS STUDIO PREVIEW (respects AudioFocusManager & pauses when Music modal is open)
+  useEffect(() => {
+    if (isMuted || !isPlaying || musicVolume === 0 || showMusicModal) {
+      if (musicIntervalRef.current) {
+        clearInterval(musicIntervalRef.current);
+        musicIntervalRef.current = null;
+      }
+      if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
+        audioCtxRef.current.suspend().catch(() => {});
+      }
+      if (isMuted || !isPlaying) {
+        audioFocusManager.releaseFocus('reel_studio_audio');
+      }
       return;
     }
+
+    audioFocusManager.requestFocus('reels', 'reel_studio_audio', stopStudioAudio);
 
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
@@ -176,10 +223,9 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
       }
       const ctx = audioCtxRef.current;
       if (ctx.state === 'suspended') {
-        ctx.resume();
+        ctx.resume().catch(() => {});
       }
 
-      // Harmonic chords scaled by musicVolume
       const chordNotes = [
         [220.0, 261.63, 329.63, 392.0],
         [174.61, 220.0, 261.63, 329.63],
@@ -189,7 +235,7 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
       let step = 0;
 
       const playChord = () => {
-        if (!ctx || isMuted || !isPlaying) return;
+        if (!ctx || ctx.state !== 'running' || isMuted || !isPlaying || showMusicModal) return;
         const notes = chordNotes[step % chordNotes.length];
         step++;
 
@@ -198,16 +244,12 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
         notes.forEach((freq, i) => {
           const osc = ctx.createOscillator();
           const gain = ctx.createGain();
-
           osc.type = i === 0 ? 'sine' : 'triangle';
           osc.frequency.setValueAtTime(freq, ctx.currentTime);
-
           gain.gain.setValueAtTime(baseGain, ctx.currentTime);
           gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.8);
-
           osc.connect(gain);
           gain.connect(ctx.destination);
-
           osc.start(ctx.currentTime + i * 0.08);
           osc.stop(ctx.currentTime + 2.0);
         });
@@ -220,9 +262,12 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
     }
 
     return () => {
-      if (musicIntervalRef.current) clearInterval(musicIntervalRef.current);
+      if (musicIntervalRef.current) {
+        clearInterval(musicIntervalRef.current);
+        musicIntervalRef.current = null;
+      }
     };
-  }, [isPlaying, isMuted, selectedMusic, musicVolume]);
+  }, [isPlaying, isMuted, selectedMusic, musicVolume, showMusicModal, stopStudioAudio]);
 
   // Handle Camera initialization
   const startCamera = async () => {
@@ -423,9 +468,9 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black flex flex-col justify-between select-none overflow-hidden animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 h-[100dvh] w-full bg-black flex flex-col justify-between select-none overflow-hidden animate-in fade-in duration-200">
       {/* 1. TOP CONTROL BAR */}
-      <div className="relative z-30 px-4 pt-3 pb-2 flex items-center justify-between text-white bg-gradient-to-b from-black/80 to-transparent">
+      <div className="relative z-30 px-4 pt-[max(env(safe-area-inset-top),10px)] pb-2 flex items-center justify-between text-white bg-gradient-to-b from-black/80 to-transparent shrink-0">
         <button
           onClick={() => {
             if (phase === 'share') setPhase('edit');
@@ -438,13 +483,25 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
           <X size={24} />
         </button>
 
-        {/* Studio Title & Mode Pill */}
-        <div className="flex items-center gap-1.5 px-3 py-1 bg-black/50 backdrop-blur-md rounded-full border border-white/10 text-xs font-semibold">
-          <span className="font-instagram text-base bg-gradient-to-r from-pink-400 via-rose-300 to-amber-200 bg-clip-text text-transparent">
-            Movixa
-          </span>
-          <span className="text-zinc-400">•</span>
-          <span className="text-pink-300">Reels Studio</span>
+        {/* Studio Title & Mode Switcher */}
+        <div className="flex items-center gap-3 text-[11px] uppercase tracking-wider">
+          {(['post', 'story', 'reel'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => {
+                if (m === 'reel') return;
+                if (onSwitchMode) onSwitchMode(m);
+              }}
+              className={
+                m === 'reel'
+                  ? 'text-white font-bold'
+                  : 'text-zinc-500 font-medium hover:text-zinc-300'
+              }
+            >
+              {m}
+            </button>
+          ))}
         </div>
 
         {/* Right Action: Next / Drafts */}
@@ -461,7 +518,7 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
           {phase === 'edit' && (
             <button
               onClick={() => setPhase('share')}
-              className="px-4 py-1.5 bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white font-bold text-xs rounded-full shadow-md flex items-center gap-1 active:scale-95 transition-all"
+              className="px-4 py-1.5 bg-[#0095f6] hover:bg-sky-500 text-white font-bold text-xs rounded-full shadow-md flex items-center gap-1 active:scale-95 transition-all"
             >
               <span>Next</span>
               <ChevronRight size={14} />
@@ -470,8 +527,8 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
         </div>
       </div>
 
-      {/* 2. MAIN CENTER VIDEO STAGE (9:16 Full Screen Phone View) */}
-      <div className="relative flex-1 w-full max-w-sm mx-auto my-auto overflow-hidden rounded-3xl border border-zinc-800 bg-zinc-950 flex items-center justify-center shadow-2xl">
+      {/* 2. MAIN CENTER VIDEO STAGE (Edge-to-Edge Full Screen) */}
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden bg-black flex items-center justify-center">
         {/* Countdown Overlay */}
         {countdown !== null && (
           <div className="absolute inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center">

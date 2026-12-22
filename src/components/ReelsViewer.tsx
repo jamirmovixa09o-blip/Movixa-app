@@ -21,6 +21,8 @@ import {
   Check,
 } from 'lucide-react';
 import { Reel, User } from '../types';
+import { useBackHandler } from '../utils/backNavigation';
+import { audioFocusManager } from '../utils/audioFocusManager';
 import confetti from 'canvas-confetti';
 
 interface ReelsViewerProps {
@@ -37,6 +39,7 @@ interface ReelsViewerProps {
   onSelectLocation?: (location: { name: string; lat: number; lng: number }) => void;
   onOpenUserProfile?: (user: { id: string; username: string; name: string; avatar: string; verified?: boolean }) => void;
   onDeleteReel?: (reelId: string) => void;
+  isSuspended?: boolean;
 }
 
 export const ReelsViewer: React.FC<ReelsViewerProps> = ({
@@ -53,6 +56,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   onSelectLocation,
   onOpenUserProfile,
   onDeleteReel,
+  isSuspended = false,
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
@@ -65,17 +69,95 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const musicIntervalRef = useRef<any>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const musicIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const activeReel = reels[activeIndex] || reels[0];
 
-  // REAL AUDIO SYNTHESIS: Play the real music/song matched to the current reel
+  useBackHandler(activeThreeDotReel !== null, () => setActiveThreeDotReel(null), 30);
+
+  const stopReelsAudioOnly = React.useCallback(() => {
+    if (musicIntervalRef.current) {
+      clearInterval(musicIntervalRef.current);
+      musicIntervalRef.current = null;
+    }
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+    }
+    if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
+      audioCtxRef.current.suspend().catch(() => {});
+    }
+  }, []);
+
+  const hardStopAllReelsMedia = React.useCallback(() => {
+    stopReelsAudioOnly();
+    videoRefs.current.forEach((video) => {
+      if (video) {
+        video.pause();
+        video.muted = true;
+      }
+    });
+  }, [stopReelsAudioOnly]);
+
+  // Register Reels player with central AudioFocusManager
   useEffect(() => {
-    if (isMuted || !isPlaying || !activeReel) {
-      if (musicIntervalRef.current) clearInterval(musicIntervalRef.current);
+    const unregister = audioFocusManager.register(
+      'reels',
+      'reels_viewer',
+      hardStopAllReelsMedia
+    );
+    return () => {
+      unregister();
+      hardStopAllReelsMedia();
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current.removeAttribute('src');
+        previewAudioRef.current.load();
+        previewAudioRef.current = null;
+      }
+      if (audioCtxRef.current) {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+    };
+  }, [hardStopAllReelsMedia]);
+
+  // PLAY REAL TRACK PREVIEW OR SYNTH AUDIO (strictly respecting central audio focus & suspension)
+  useEffect(() => {
+    if (isSuspended || isMuted || !isPlaying || !activeReel) {
+      stopReelsAudioOnly();
+      if (isSuspended || !isPlaying) {
+        audioFocusManager.releaseFocus('reels_viewer');
+      }
       return;
     }
 
+    audioFocusManager.requestFocus('reels', 'reels_viewer', hardStopAllReelsMedia);
+
+    // Prefer real preview URL when attached to the reel
+    if (activeReel.musicPreviewUrl) {
+      if (musicIntervalRef.current) {
+        clearInterval(musicIntervalRef.current);
+        musicIntervalRef.current = null;
+      }
+      if (!previewAudioRef.current) {
+        const audio = new Audio();
+        audio.loop = true;
+        previewAudioRef.current = audio;
+      }
+      const audio = previewAudioRef.current;
+      if (audio.src !== activeReel.musicPreviewUrl) {
+        audio.src = activeReel.musicPreviewUrl;
+        audio.currentTime = 0;
+      }
+      audio.muted = false;
+      audio.play().catch(() => {});
+      return () => {
+        audio.pause();
+      };
+    }
+
+    // Fallback subtle synth chords only when no previewUrl exists
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!audioCtxRef.current) {
@@ -83,36 +165,31 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
       }
       const ctx = audioCtxRef.current;
       if (ctx.state === 'suspended') {
-        ctx.resume();
+        ctx.resume().catch(() => {});
       }
 
-      // Pleasant lo-fi chords tuned for reels music
       const chordSets = [
-        [220.0, 261.63, 329.63, 392.0], // Am7
-        [174.61, 220.0, 261.63, 329.63], // Fmaj7
-        [261.63, 329.63, 392.0, 523.25], // Cmaj7
-        [196.0, 246.94, 293.66, 392.0], // G
+        [220.0, 261.63, 329.63, 392.0],
+        [174.61, 220.0, 261.63, 329.63],
+        [261.63, 329.63, 392.0, 523.25],
+        [196.0, 246.94, 293.66, 392.0],
       ];
       let step = 0;
 
       const playChord = () => {
-        if (!ctx || isMuted || !isPlaying) return;
+        if (!ctx || ctx.state !== 'running' || isMuted || !isPlaying || isSuspended) return;
         const notes = chordSets[step % chordSets.length];
         step++;
 
         notes.forEach((freq, i) => {
           const osc = ctx.createOscillator();
           const gain = ctx.createGain();
-
           osc.type = i === 0 ? 'sine' : 'triangle';
           osc.frequency.setValueAtTime(freq, ctx.currentTime);
-
           gain.gain.setValueAtTime(0.035, ctx.currentTime);
           gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.8);
-
           osc.connect(gain);
           gain.connect(ctx.destination);
-
           osc.start(ctx.currentTime + i * 0.07);
           osc.stop(ctx.currentTime + 2.0);
         });
@@ -125,30 +202,49 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     }
 
     return () => {
-      if (musicIntervalRef.current) clearInterval(musicIntervalRef.current);
+      if (musicIntervalRef.current) {
+        clearInterval(musicIntervalRef.current);
+        musicIntervalRef.current = null;
+      }
     };
-  }, [activeIndex, isMuted, isPlaying, activeReel]);
+  }, [
+    activeIndex,
+    isMuted,
+    isPlaying,
+    isSuspended,
+    activeReel,
+    stopReelsAudioOnly,
+    hardStopAllReelsMedia,
+  ]);
 
-  // When active reel changes, play the active video, pause others, and log unique view once
+  // When active reel changes or suspension toggles, strictly pause inactive/suspended videos
   useEffect(() => {
     videoRefs.current.forEach((video, idx) => {
-      if (video) {
-        if (idx === activeIndex) {
-          video.currentTime = 0;
-          video.play().catch(() => {});
-        } else {
-          video.pause();
-        }
+      if (!video) return;
+      if (isSuspended || !isPlaying || idx !== activeIndex) {
+        video.pause();
+        video.muted = true;
+      } else {
+        video.muted = isMuted;
+        video.play().catch(() => {});
       }
     });
-    setIsPlaying(true);
 
-    const current = reels[activeIndex];
-    if (current && onViewReel && !sessionViewedRef.current.has(current.id)) {
-      sessionViewedRef.current.add(current.id);
-      onViewReel(current.id);
+    if (!isSuspended) {
+      const current = reels[activeIndex];
+      if (current && onViewReel && !sessionViewedRef.current.has(current.id)) {
+        sessionViewedRef.current.add(current.id);
+        onViewReel(current.id);
+      }
     }
-  }, [activeIndex, reels, onViewReel]);
+  }, [activeIndex, isSuspended, isPlaying, isMuted, reels, onViewReel]);
+
+  // Reset playing state on reel swipe
+  useEffect(() => {
+    if (!isSuspended) {
+      setIsPlaying(true);
+    }
+  }, [activeIndex, isSuspended]);
 
   // Track scroll position to update activeIndex on vertical swipe/scroll
   const handleScroll = () => {
@@ -233,6 +329,27 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     onToggleFollow(targetUserId);
   };
 
+  if (reels.length === 0) {
+    return (
+      <div className="w-full h-full bg-black flex flex-col items-center justify-center px-6 text-center space-y-3 select-none">
+        <div className="w-14 h-14 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-pink-400">
+          <Camera size={24} />
+        </div>
+        <h3 className="text-base font-bold text-white">No Reels yet</h3>
+        <p className="text-xs text-zinc-400 max-w-xs leading-relaxed">
+          Create your first vertical video Reel with music and effects.
+        </p>
+        <button
+          type="button"
+          onClick={onCreateReel}
+          className="px-4 py-2 bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white text-xs font-semibold rounded-xl shadow transition-all"
+        >
+          Create Reel
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="relative w-full h-full bg-black select-none overflow-hidden">
       {/* QUICK VERTICAL NAVIGATION BUTTONS */}
@@ -275,11 +392,12 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                 ref={(el) => {
                   videoRefs.current[index] = el;
                 }}
+                data-audio-player-id="reels_viewer"
                 src={reel.videoUrl}
                 poster={reel.posterUrl}
                 loop
                 playsInline
-                muted={isMuted}
+                muted={isMuted || isSuspended || !isActive}
                 onClick={() => handleVideoTap(index, reel)}
                 onDoubleClick={() => handleLike(reel)}
                 className="absolute inset-0 w-full h-full object-cover cursor-pointer"

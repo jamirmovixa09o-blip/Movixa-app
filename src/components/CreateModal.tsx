@@ -1,26 +1,48 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   X,
-  Sparkles,
+  ChevronDown,
+  ChevronLeft,
   Camera,
-  Film,
-  Smile,
-  MapPin,
-  Music,
   Check,
-  Upload,
+  Music,
+  Type,
+  Layers,
+  Sparkles,
+  SlidersHorizontal,
+  Maximize2,
+  Minimize2,
+  RectangleVertical,
+  Square,
   Play,
-  Pause,
-  Loader2,
+  Trash2,
+  FileStack,
+  Upload,
+  MapPin,
+  Users,
+  Globe,
   RotateCcw,
+  Bookmark,
+  Star,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
-import { LocationTag, Post, Reel, TodayVibeStory, User } from '../types';
-import { popularLocations, vibeMoodPresets } from '../data/mockData';
+import { Post, Reel, TodayVibeStory, User } from '../types';
 import { StoryMusicPickerModal, StoryMusicTrack } from './StoryMusicPickerModal';
+import { ComposerAudioSheet } from './ComposerAudioSheet';
+import { PostShareFlow, PostSharePayload } from './PostShareFlow';
+import {
+  ComposerCameraView,
+  ComposerMode,
+  CapturedMedia,
+} from './ComposerCameraView';
+import { useBackHandler } from '../utils/backNavigation';
+import { audioFocusManager } from '../utils/audioFocusManager';
 import confetti from 'canvas-confetti';
 
 interface CreateModalProps {
   currentUser: User;
+  users?: User[];
   initialTab?: 'vibe' | 'post' | 'reel' | 'status';
   onClose: () => void;
   onAddStory: (story: TodayVibeStory) => void;
@@ -31,95 +53,258 @@ interface CreateModalProps {
   onOpenStoryCreator?: () => void;
 }
 
-const aestheticPresets = [
+interface GalleryMediaItem {
+  id: string;
+  url: string;
+  type: 'image' | 'video';
+  duration?: string;
+  favorite?: boolean;
+  label: string;
+  isDevice?: boolean;
+}
+
+interface PostDraft {
+  id: string;
+  updatedAt: string;
+  images: string[];
+  caption: string;
+  aspectRatio: AspectMode;
+  filterId: string;
+  music: StoryMusicTrack | null;
+  locationName: string;
+  audience: 'everyone' | 'followers' | 'close_friends';
+}
+
+interface TextOverlayItem {
+  id: string;
+  text: string;
+  color: string;
+  bg: boolean;
+  x: number;
+  y: number;
+}
+
+interface StampOverlayItem {
+  id: string;
+  content: string;
+  x: number;
+  y: number;
+}
+
+type AspectMode = 'portrait' | 'square' | 'full';
+type EditTool = 'none' | 'text' | 'overlay' | 'filter' | 'edit' | 'ratio';
+
+const POST_DRAFTS_KEY = 'movixa_post_drafts_v1';
+
+const INITIAL_GALLERY: GalleryMediaItem[] = [
   {
-    name: 'Ocean Sunset',
+    id: 'm1',
     url: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1080&q=85',
+    type: 'image',
+    favorite: true,
+    label: 'Sunset horizon',
   },
   {
-    name: 'Cyberpunk Neon',
+    id: 'm2',
+    url: 'https://assets.mixkit.co/videos/preview/mixkit-waves-coming-to-the-beach-5016-large.mp4',
+    type: 'video',
+    duration: '0:24',
+    favorite: true,
+    label: 'Ocean waves',
+  },
+  {
+    id: 'm3',
     url: 'https://images.unsplash.com/photo-1503899036084-c55cdd92da26?auto=format&fit=crop&w=1080&q=85',
+    type: 'image',
+    favorite: true,
+    label: 'City lights',
   },
   {
-    name: 'Cozy Coffee',
+    id: 'm4',
     url: 'https://images.unsplash.com/photo-1501339847302-ac426a4a7cbb?auto=format&fit=crop&w=1080&q=85',
+    type: 'image',
+    label: 'Espresso morning',
   },
   {
-    name: 'Minimalist Architecture',
+    id: 'm5',
+    url: 'https://assets.mixkit.co/videos/preview/mixkit-coffee-maker-pouring-espresso-in-a-cup-42861-large.mp4',
+    type: 'video',
+    duration: '0:12',
+    label: 'Coffee pour',
+  },
+  {
+    id: 'm6',
     url: 'https://images.unsplash.com/photo-1512453979798-5ea266f8880c?auto=format&fit=crop&w=1080&q=85',
+    type: 'image',
+    label: 'Skyline view',
   },
   {
-    name: 'Santorini Blue',
+    id: 'm7',
+    url: 'https://assets.mixkit.co/videos/preview/mixkit-aerial-view-of-a-winding-mountain-road-42654-large.mp4',
+    type: 'video',
+    duration: '1:47',
+    favorite: true,
+    label: 'Mountain road',
+  },
+  {
+    id: 'm8',
     url: 'https://images.unsplash.com/photo-1570077188670-e3a8d69ac5ff?auto=format&fit=crop&w=1080&q=85',
+    type: 'image',
+    label: 'Coastal morning',
   },
   {
-    name: 'Midnight Run',
+    id: 'm9',
     url: 'https://images.unsplash.com/photo-1520045892732-304bc3ac5d8e?auto=format&fit=crop&w=1080&q=85',
+    type: 'image',
+    label: 'Urban dusk',
+  },
+  {
+    id: 'm10',
+    url: 'https://images.unsplash.com/photo-1518495973542-4542c06a5843?auto=format&fit=crop&w=1080&q=85',
+    type: 'image',
+    favorite: true,
+    label: 'Golden foliage',
+  },
+  {
+    id: 'm11',
+    url: 'https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?auto=format&fit=crop&w=1080&q=85',
+    type: 'image',
+    label: 'Open highway',
+  },
+  {
+    id: 'm12',
+    url: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?auto=format&fit=crop&w=1080&q=85',
+    type: 'image',
+    label: 'Stage glow',
   },
 ];
 
-const reelVideoPresets = [
-  {
-    name: 'Cox’s Bazar Ocean Wave',
-    videoUrl: 'https://assets.mixkit.co/videos/preview/mixkit-waves-coming-to-the-beach-5016-large.mp4',
-    posterUrl: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=600&q=80',
-  },
-  {
-    name: 'Tech & Smartphone Flow',
-    videoUrl: 'https://assets.mixkit.co/videos/preview/mixkit-hands-holding-a-smartphone-with-a-green-screen-40742-large.mp4',
-    posterUrl: 'https://images.unsplash.com/photo-1520045892732-304bc3ac5d8e?auto=format&fit=crop&w=600&q=80',
-  },
-  {
-    name: 'Espresso Extraction Barista',
-    videoUrl: 'https://assets.mixkit.co/videos/preview/mixkit-coffee-maker-pouring-espresso-in-a-cup-42861-large.mp4',
-    posterUrl: 'https://images.unsplash.com/photo-1501339847302-ac426a4a7cbb?auto=format&fit=crop&w=600&q=80',
-  },
-  {
-    name: 'Alpine Mountain Clouds',
-    videoUrl: 'https://assets.mixkit.co/videos/preview/mixkit-aerial-view-of-a-winding-mountain-road-42654-large.mp4',
-    posterUrl: 'https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?auto=format&fit=crop&w=600&q=80',
-  },
+const FILTERS = [
+  { id: 'normal', name: 'Normal', css: '' },
+  { id: 'clarendon', name: 'Clarendon', css: 'contrast(1.18) saturate(1.25)' },
+  { id: 'gingham', name: 'Gingham', css: 'brightness(1.06) contrast(0.94) saturate(0.88)' },
+  { id: 'moon', name: 'Moon', css: 'grayscale(1) contrast(1.12) brightness(1.06)' },
+  { id: 'lark', name: 'Lark', css: 'brightness(1.08) contrast(0.98) saturate(1.18)' },
+  { id: 'reyes', name: 'Reyes', css: 'sepia(0.22) brightness(1.08) contrast(0.9)' },
+  { id: 'juno', name: 'Juno', css: 'contrast(1.15) saturate(1.38) hue-rotate(-6deg)' },
+  { id: 'valencia', name: 'Valencia', css: 'sepia(0.18) brightness(1.06) contrast(1.08)' },
 ];
 
-const filters = [
-  { name: 'Normal', filterClass: '' },
-  { name: 'Clarendon', filterClass: 'contrast-125 saturate-125' },
-  { name: 'Juno', filterClass: 'contrast-115 hue-rotate-[-10deg] saturate-150' },
-  { name: 'Valencia', filterClass: 'sepia-25 contrast-110 brightness-105' },
-  { name: 'Vintage B&W', filterClass: 'grayscale contrast-125' },
+const OVERLAY_STAMPS = [
+  '✨',
+  '🔥',
+  '❤️',
+  '💯',
+  '📸',
+  '🎧',
+  '⚡',
+  '🌙',
+  '☀️',
+  '🌊',
+  '☕',
+  '🎉',
+  '📍',
+  '🎬',
+  '💫',
+  '🤍',
 ];
+
+function loadPostDrafts(): PostDraft[] {
+  try {
+    const raw = localStorage.getItem(POST_DRAFTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistPostDrafts(drafts: PostDraft[]) {
+  try {
+    localStorage.setItem(POST_DRAFTS_KEY, JSON.stringify(drafts));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export const CreateModal: React.FC<CreateModalProps> = ({
   currentUser,
-  initialTab = 'vibe',
+  users = [],
   onClose,
   onAddStory,
   onAddPost,
   onAddReel,
-  onUpdateStatusNote,
   onOpenReelsStudio,
   onOpenStoryCreator,
 }) => {
-  const [activeTab, setActiveTab] = useState<'vibe' | 'post' | 'reel' | 'status'>(initialTab);
+  const [step, setStep] = useState<'gallery' | 'edit' | 'share' | 'camera'>('gallery');
+  const [gallery, setGallery] = useState<GalleryMediaItem[]>(INITIAL_GALLERY);
+  const [albumFilter, setAlbumFilter] = useState<'Recents' | 'Photos' | 'Videos' | 'Favorites'>('Recents');
+  const [showAlbumDropdown, setShowAlbumDropdown] = useState(false);
 
-  // Common form fields
-  const [selectedImage, setSelectedImage] = useState<string>(aestheticPresets[0].url);
-  const [selectedVideo, setSelectedVideo] = useState(reelVideoPresets[0]);
-  const [selectedFilter, setSelectedFilter] = useState('');
-  const [caption, setCaption] = useState('');
-  const [statusText, setStatusText] = useState('');
-  const [selectedMood, setSelectedMood] = useState(vibeMoodPresets[0]);
+  const [isSelectMode, setIsSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([INITIAL_GALLERY[0].id]);
+  const [activePreviewId, setActivePreviewId] = useState<string>(INITIAL_GALLERY[0].id);
+
+  // Preview aspect ratio & pinch/zoom/pan
+  const [aspectRatio, setAspectRatio] = useState<AspectMode>('square');
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
+
+  // Edit tools
+  const [activeTool, setActiveTool] = useState<EditTool>('none');
+  const [selectedFilterId, setSelectedFilterId] = useState('normal');
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
+  const [saturation, setSaturation] = useState(100);
+  const [warmth, setWarmth] = useState(0);
+  const [vignette, setVignette] = useState(0);
+
+  const [textOverlays, setTextOverlays] = useState<TextOverlayItem[]>([]);
+  const [draftText, setDraftText] = useState('');
+  const [draftTextColor, setDraftTextColor] = useState('#ffffff');
+  const [draftTextBg, setDraftTextBg] = useState(true);
+  const [stampOverlays, setStampOverlays] = useState<StampOverlayItem[]>([]);
+  const [draggingOverlay, setDraggingOverlay] = useState<{
+    kind: 'text' | 'stamp';
+    id: string;
+  } | null>(null);
+
+  // Audio
   const [selectedMusic, setSelectedMusic] = useState<StoryMusicTrack | null>(null);
-  const [showMusicPicker, setShowMusicPicker] = useState(false);
-  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
-  const [isPreviewBuffering, setIsPreviewBuffering] = useState(false);
-  const [previewError, setPreviewError] = useState<string | null>(null);
-  const previewAudioRef = React.useRef<HTMLAudioElement | null>(null);
-  const [selectedLocation, setSelectedLocation] = useState<LocationTag>(popularLocations[0]);
-  const [customLocationName, setCustomLocationName] = useState('');
+  const [showAudioSheet, setShowAudioSheet] = useState(false);
+  const [showFullMusicModal, setShowFullMusicModal] = useState(false);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [isAudioMuted, setIsAudioMuted] = useState(false);
 
-  React.useEffect(() => {
+  // Share metadata
+  const [caption, setCaption] = useState('');
+  const [locationName, setLocationName] = useState('');
+  const [audience, setAudience] = useState<'everyone' | 'followers' | 'close_friends'>('everyone');
+
+  // Drafts
+  const [drafts, setDrafts] = useState<PostDraft[]>(() => loadPostDrafts());
+  const [showDraftsSheet, setShowDraftsSheet] = useState(false);
+
+  // Inline toast
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const editStageRef = useRef<HTMLDivElement | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2200);
+  };
+
+  // Cleanup audio on unmount
+  useEffect(() => {
     return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (previewAudioRef.current) {
         previewAudioRef.current.pause();
         previewAudioRef.current.removeAttribute('src');
@@ -129,181 +314,429 @@ export const CreateModal: React.FC<CreateModalProps> = ({
     };
   }, []);
 
-  const stopSelectedPreview = () => {
+  const stopAudioPreview = () => {
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
-      previewAudioRef.current.currentTime = 0;
     }
-    setIsPreviewPlaying(false);
-    setIsPreviewBuffering(false);
-    setPreviewError(null);
+    audioFocusManager.releaseFocus('post_composer_audio');
   };
 
-  const toggleSelectedPreview = () => {
-    if (!selectedMusic) return;
-    if (isPreviewPlaying || isPreviewBuffering) {
-      stopSelectedPreview();
+  // Register with central AudioFocusManager
+  useEffect(() => {
+    const unregister = audioFocusManager.register('music_preview', 'post_composer_audio', () => {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+      }
+    });
+    return () => {
+      unregister();
+    };
+  }, []);
+
+  // AUTO-PLAY selected song immediately (active by default; no manual play tap needed)
+  useEffect(() => {
+    const shouldPlay =
+      Boolean(selectedMusic?.previewUrl) &&
+      (step === 'edit' || step === 'share') &&
+      !showAudioSheet &&
+      !showFullMusicModal &&
+      !isAudioMuted;
+
+    if (!shouldPlay) {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+      }
+      audioFocusManager.releaseFocus('post_composer_audio');
       return;
     }
+
+    audioFocusManager.requestFocus('music_preview', 'post_composer_audio', () => {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+      }
+    });
+
     if (!previewAudioRef.current) {
-      const audio = new Audio();
-      audio.addEventListener('playing', () => {
-        setIsPreviewBuffering(false);
-        setIsPreviewPlaying(true);
-        setPreviewError(null);
-      });
-      audio.addEventListener('ended', () => {
-        setIsPreviewPlaying(false);
-        setIsPreviewBuffering(false);
-      });
-      audio.addEventListener('error', () => {
-        setIsPreviewPlaying(false);
-        setIsPreviewBuffering(false);
-        setPreviewError('Preview failed to play');
-      });
-      previewAudioRef.current = audio;
+      const a = new Audio();
+      a.loop = true;
+      previewAudioRef.current = a;
     }
-    setPreviewError(null);
-    setIsPreviewBuffering(true);
-    previewAudioRef.current.src = selectedMusic.previewUrl;
-    previewAudioRef.current.currentTime = 0;
-    previewAudioRef.current.load();
-    previewAudioRef.current
-      .play()
-      .then(() => {
-        setIsPreviewBuffering(false);
-        setIsPreviewPlaying(true);
-      })
-      .catch(() => {
-        setIsPreviewBuffering(false);
-        setIsPreviewPlaying(false);
-        setPreviewError('Preview failed to play');
-      });
+
+    const audio = previewAudioRef.current;
+    audio.muted = isAudioMuted;
+    if (audio.src !== selectedMusic!.previewUrl) {
+      audio.src = selectedMusic!.previewUrl;
+      audio.currentTime = 0;
+    }
+    audio.play().catch(() => {
+      // Browser autoplay restriction fallback — user can unmute/interact
+    });
+  }, [selectedMusic, step, showAudioSheet, showFullMusicModal, isAudioMuted]);
+
+  // Step-by-step Android back handling
+  useBackHandler(showFullMusicModal, () => setShowFullMusicModal(false), 40);
+  useBackHandler(showAudioSheet, () => setShowAudioSheet(false), 40);
+  useBackHandler(
+    showDraftsSheet || showAlbumDropdown || activeTool !== 'none',
+    () => {
+      if (showDraftsSheet) setShowDraftsSheet(false);
+      else if (showAlbumDropdown) setShowAlbumDropdown(false);
+      else if (activeTool !== 'none') setActiveTool('none');
+    },
+    30
+  );
+  useBackHandler(
+    step !== 'gallery',
+    () => {
+      stopAudioPreview();
+      if (step === 'share') setStep('edit');
+      else if (step === 'edit') setStep('gallery');
+      else if (step === 'camera') setStep('gallery');
+    },
+    25
+  );
+
+  const filteredGallery = useMemo(() => {
+    if (albumFilter === 'Photos') return gallery.filter((g) => g.type === 'image');
+    if (albumFilter === 'Videos') return gallery.filter((g) => g.type === 'video');
+    if (albumFilter === 'Favorites') return gallery.filter((g) => g.favorite);
+    return gallery;
+  }, [gallery, albumFilter]);
+
+  const activeItem =
+    gallery.find((g) => g.id === activePreviewId) || filteredGallery[0] || gallery[0];
+
+  const selectedItems = useMemo(() => {
+    const mapped = selectedIds
+      .map((id) => gallery.find((g) => g.id === id))
+      .filter((x): x is GalleryMediaItem => Boolean(x));
+    return mapped.length > 0 ? mapped : activeItem ? [activeItem] : [];
+  }, [selectedIds, gallery, activeItem]);
+
+  const activeFilter = FILTERS.find((f) => f.id === selectedFilterId) || FILTERS[0];
+  const combinedFilterCss = [
+    activeFilter.css,
+    brightness !== 100 ? `brightness(${brightness / 100})` : '',
+    contrast !== 100 ? `contrast(${contrast / 100})` : '',
+    saturation !== 100 ? `saturate(${saturation / 100})` : '',
+    warmth > 0 ? `sepia(${(warmth / 100) * 0.45})` : '',
+    warmth < 0 ? `hue-rotate(${warmth * 0.25}deg)` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const handleModeSwitch = (mode: ComposerMode) => {
+    stopAudioPreview();
+    if (mode === 'post') {
+      setStep('gallery');
+    } else if (mode === 'story') {
+      if (onOpenStoryCreator) {
+        onOpenStoryCreator();
+      } else {
+        setStep('camera');
+      }
+    } else if (mode === 'instant') {
+      setStep('camera');
+    } else if (mode === 'reel') {
+      if (onOpenReelsStudio) {
+        onOpenReelsStudio();
+      } else {
+        setStep('camera');
+      }
+    }
   };
 
-  // Handle local image upload preview
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          setSelectedImage(event.target.result as string);
+  const handleDeviceUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    const added: GalleryMediaItem[] = [];
+    let pending = files.length;
+
+    const finalize = () => {
+      if (added.length === 0) return;
+      setGallery((prev) => [...added, ...prev]);
+      setActivePreviewId(added[0].id);
+      if (isSelectMode) {
+        setSelectedIds((prev) => [...prev, ...added.map((a) => a.id)].slice(0, 10));
+      } else {
+        setSelectedIds([added[0].id]);
+      }
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      showToast(
+        added.length === 1 ? 'Added from device' : `Added ${added.length} items from device`
+      );
+    };
+
+    files.forEach((file, idx) => {
+      const isVideo = file.type.startsWith('video/');
+      if (isVideo) {
+        const url = URL.createObjectURL(file);
+        added.push({
+          id: `dev_${Date.now()}_${idx}`,
+          url,
+          type: 'video',
+          duration: '0:15',
+          label: file.name,
+          isDevice: true,
+        });
+        pending--;
+        if (pending === 0) finalize();
+      } else {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          if (ev.target?.result) {
+            added.push({
+              id: `dev_${Date.now()}_${idx}`,
+              url: ev.target.result as string,
+              type: 'image',
+              label: file.name,
+              isDevice: true,
+            });
+          }
+          pending--;
+          if (pending === 0) finalize();
+        };
+        reader.onerror = () => {
+          pending--;
+          if (pending === 0) finalize();
+        };
+        reader.readAsDataURL(file);
+      }
+    });
+    e.target.value = '';
+  };
+
+  const handleSelectGalleryItem = (item: GalleryMediaItem) => {
+    setActivePreviewId(item.id);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    if (isSelectMode) {
+      setSelectedIds((prev) => {
+        if (prev.includes(item.id)) {
+          if (prev.length === 1) return prev;
+          return prev.filter((id) => id !== item.id);
         }
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  // Handle local video upload preview for Reels
-  const handleVideoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const url = URL.createObjectURL(file);
-      setSelectedVideo({
-        name: file.name.slice(0, 24),
-        videoUrl: url,
-        posterUrl: 'https://images.unsplash.com/photo-1520045892732-304bc3ac5d8e?auto=format&fit=crop&w=600&q=80',
+        if (prev.length >= 10) {
+          showToast('Up to 10 items per post');
+          return prev;
+        }
+        return [...prev, item.id];
       });
+    } else {
+      setSelectedIds([item.id]);
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleCameraCapture = (media: CapturedMedia) => {
+    const newItem: GalleryMediaItem = {
+      id: `cam_${Date.now()}`,
+      url: media.url,
+      type: media.type,
+      duration: media.duration,
+      label: media.type === 'video' ? 'Captured video' : 'Captured photo',
+      isDevice: true,
+    };
+    setGallery((prev) => [newItem, ...prev]);
+    setActivePreviewId(newItem.id);
+    setSelectedIds([newItem.id]);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setStep('edit');
+  };
+
+  // Pinch / drag handlers for gallery preview
+  const handlePreviewWheel = (e: React.WheelEvent) => {
     e.preventDefault();
+    setZoom((z) => Math.min(3, Math.max(1, Number((z - e.deltaY * 0.002).toFixed(2)))));
+  };
 
-    const loc: LocationTag = customLocationName.trim()
-      ? {
-          name: customLocationName.trim(),
-          lat: 23.7925,
-          lng: 90.4078,
-        }
-      : selectedLocation;
+  const handlePreviewPointerDown = (e: React.PointerEvent) => {
+    if (zoom <= 1) return;
+    dragStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      panX: pan.x,
+      panY: pan.y,
+    };
+  };
 
-    if (activeTab === 'vibe') {
-      const newVibe: TodayVibeStory = {
-        id: `vibe_${Date.now()}`,
-        userId: currentUser.id,
-        username: currentUser.username,
-        userAvatar: currentUser.avatar,
-        verified: true,
-        mediaUrl: selectedImage,
-        mediaType: 'image',
-        statusText: statusText.trim() || 'Living in the moment ✨',
-        statusMood: `${selectedMood.label}`,
-        musicTrackId: selectedMusic?.trackId,
-        musicTrack: selectedMusic
-          ? `${selectedMusic.title} - ${selectedMusic.artist}`
-          : undefined,
-        musicArtist: selectedMusic?.artist,
-        musicPreviewUrl: selectedMusic?.previewUrl,
-        musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
-        location: loc,
-        createdAt: 'Just now',
-        viewed: false,
-        likesCount: 0,
-        isLiked: false,
-      };
-      onAddStory(newVibe);
-    } else if (activeTab === 'post') {
-      const newPost: Post = {
-        id: `post_${Date.now()}`,
-        userId: currentUser.id,
-        username: currentUser.username,
-        userAvatar: currentUser.avatar,
-        verified: Boolean(currentUser.verified),
-        location: loc,
-        images: [selectedImage],
-        caption: caption.trim() || 'New post on Movixa ✨ #Movixa #Vibes',
-        likesCount: 0,
-        isLiked: false,
-        isSaved: false,
-        commentsCount: 0,
-        timestamp: 'JUST NOW',
-        comments: [],
-        musicTrackId: selectedMusic?.trackId,
-        musicTrack: selectedMusic
-          ? `${selectedMusic.title} - ${selectedMusic.artist}`
-          : undefined,
-        musicArtist: selectedMusic?.artist,
-        musicPreviewUrl: selectedMusic?.previewUrl,
-        musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
-      };
-      onAddPost(newPost);
-    } else if (activeTab === 'reel') {
-      const newReel: Reel = {
-        id: `reel_${Date.now()}`,
-        userId: currentUser.id,
-        username: currentUser.username,
-        userAvatar: currentUser.avatar,
-        verified: Boolean(currentUser.verified),
-        videoUrl: selectedVideo.videoUrl,
-        posterUrl: selectedVideo.posterUrl,
-        caption: caption.trim() || 'Testing out the new Movixa Reels vibe ⚡ #Reels',
-        likesCount: 0,
-        isLiked: false,
-        commentsCount: 0,
-        sharesCount: 0,
-        viewsCount: 0,
-        isSaved: false,
-        musicTrackId: selectedMusic?.trackId,
-        musicTrack: selectedMusic ? selectedMusic.title : 'Original Audio',
-        musicArtist: selectedMusic ? selectedMusic.artist : currentUser.name,
-        musicPreviewUrl: selectedMusic?.previewUrl,
-        musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
-        location: loc,
-        comments: [],
-      };
-      onAddReel(newReel);
-    } else if (activeTab === 'status') {
-      onUpdateStatusNote(statusText.trim(), selectedMood.emoji);
+  const handlePreviewPointerMove = (e: React.PointerEvent) => {
+    if (!dragStartRef.current) return;
+    setPan({
+      x: Math.max(-120, Math.min(120, dragStartRef.current.panX + (e.clientX - dragStartRef.current.x))),
+      y: Math.max(-120, Math.min(120, dragStartRef.current.panY + (e.clientY - dragStartRef.current.y))),
+    });
+  };
+
+  const handlePreviewPointerUp = () => {
+    dragStartRef.current = null;
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartRef.current = { dist: Math.hypot(dx, dy), zoom };
     }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && pinchStartRef.current) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const scale = dist / Math.max(1, pinchStartRef.current.dist);
+      setZoom(Math.min(3, Math.max(1, Number((pinchStartRef.current.zoom * scale).toFixed(2)))));
+    }
+  };
+
+  const handleTouchEnd = () => {
+    pinchStartRef.current = null;
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent) => {
+    if (!draggingOverlay || !editStageRef.current) return;
+    const rect = editStageRef.current.getBoundingClientRect();
+    const x = Math.max(8, Math.min(92, ((e.clientX - rect.left) / rect.width) * 100));
+    const y = Math.max(8, Math.min(92, ((e.clientY - rect.top) / rect.height) * 100));
+    if (draggingOverlay.kind === 'text') {
+      setTextOverlays((prev) =>
+        prev.map((item) => (item.id === draggingOverlay.id ? { ...item, x, y } : item))
+      );
+    } else {
+      setStampOverlays((prev) =>
+        prev.map((item) => (item.id === draggingOverlay.id ? { ...item, x, y } : item))
+      );
+    }
+  };
+
+  const handleAddTextOverlay = () => {
+    const trimmed = draftText.trim();
+    if (!trimmed) {
+      setActiveTool('none');
+      return;
+    }
+    setTextOverlays((prev) => [
+      ...prev,
+      {
+        id: `txt_${Date.now()}`,
+        text: trimmed,
+        color: draftTextColor,
+        bg: draftTextBg,
+        x: 50,
+        y: 50,
+      },
+    ]);
+    setDraftText('');
+    setActiveTool('none');
+  };
+
+  const handleCycleAspect = () => {
+    setAspectRatio((prev) =>
+      prev === 'square' ? 'portrait' : prev === 'portrait' ? 'full' : 'square'
+    );
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const handleSaveDraft = () => {
+    const newDraft: PostDraft = {
+      id: `draft_${Date.now()}`,
+      updatedAt: new Date().toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+      }),
+      images: selectedItems.map((item) => item.url),
+      caption: caption.trim(),
+      aspectRatio,
+      filterId: selectedFilterId,
+      music: selectedMusic,
+      locationName: locationName.trim(),
+      audience,
+    };
+    const next = [newDraft, ...drafts].slice(0, 12);
+    setDrafts(next);
+    persistPostDrafts(next);
+    showToast('Saved to Drafts');
+  };
+
+  const handleRestoreDraft = (draft: PostDraft) => {
+    const restoredItems: GalleryMediaItem[] = draft.images.map((url, idx) => ({
+      id: `draft_img_${draft.id}_${idx}`,
+      url,
+      type: 'image',
+      label: `Draft ${idx + 1}`,
+    }));
+    if (restoredItems.length > 0) {
+      setGallery((prev) => {
+        const existingUrls = new Set(prev.map((p) => p.url));
+        const uniqueNew = restoredItems.filter((r) => !existingUrls.has(r.url));
+        return [...uniqueNew, ...prev];
+      });
+      const firstMatch =
+        gallery.find((g) => g.url === restoredItems[0].url)?.id || restoredItems[0].id;
+      setActivePreviewId(firstMatch);
+      setSelectedIds([firstMatch]);
+    }
+    setCaption(draft.caption);
+    setAspectRatio(draft.aspectRatio);
+    setSelectedFilterId(draft.filterId);
+    setSelectedMusic(draft.music);
+    setLocationName(draft.locationName);
+    setAudience(draft.audience);
+    setShowDraftsSheet(false);
+    setStep('edit');
+  };
+
+  const handleDeleteDraft = (draftId: string) => {
+    const next = drafts.filter((d) => d.id !== draftId);
+    setDrafts(next);
+    persistPostDrafts(next);
+  };
+
+  const handlePublishPost = () => {
+    stopAudioPreview();
+    const images = selectedItems.map((item) => item.url);
+    const newPost: Post = {
+      id: `post_${Date.now()}`,
+      userId: currentUser.id,
+      username: currentUser.username,
+      userAvatar: currentUser.avatar,
+      verified: Boolean(currentUser.verified),
+      location: locationName.trim()
+        ? { name: locationName.trim(), lat: 0, lng: 0 }
+        : undefined,
+      images,
+      caption: caption.trim(),
+      likesCount: 0,
+      isLiked: false,
+      isSaved: false,
+      commentsCount: 0,
+      timestamp: 'JUST NOW',
+      comments: [],
+      musicTrackId: selectedMusic?.trackId,
+      musicTrack: selectedMusic
+        ? `${selectedMusic.title} - ${selectedMusic.artist}`
+        : undefined,
+      musicArtist: selectedMusic?.artist,
+      musicPreviewUrl: selectedMusic?.previewUrl,
+      musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
+      aspectRatio:
+        aspectRatio === 'portrait' ? 'portrait' : aspectRatio === 'square' ? 'square' : 'portrait',
+      audience,
+      filterStyle: combinedFilterCss || undefined,
+    };
+
+    onAddPost(newPost);
 
     try {
       confetti({
-        particleCount: 50,
-        spread: 70,
+        particleCount: 45,
+        spread: 65,
         origin: { y: 0.6 },
-        colors: ['#f43f5e', '#ec4899', '#8b5cf6'],
+        colors: ['#0095f6', '#ec4899', '#8b5cf6'],
       });
     } catch {
       // ignore
@@ -312,464 +745,1001 @@ export const CreateModal: React.FC<CreateModalProps> = ({
     onClose();
   };
 
+  // CAMERA VIEW (Instant / Camera tile)
+  if (step === 'camera') {
+    return (
+      <ComposerCameraView
+        mode="instant"
+        onModeChange={handleModeSwitch}
+        galleryPreviewUrl={activeItem?.url}
+        onOpenGallery={() => setStep('gallery')}
+        onCapture={handleCameraCapture}
+        onClose={onClose}
+      />
+    );
+  }
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 md:p-6 select-none overflow-y-auto">
-      <div className="relative w-full max-w-2xl bg-zinc-950 border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl my-auto">
-        {/* MODAL HEADER */}
-        <div className="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between bg-zinc-900/60">
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-white text-base">Create on Movixa</span>
-            <Sparkles size={16} className="text-pink-400" />
+    <div className="fixed inset-0 z-50 h-[100dvh] w-full bg-black text-white flex flex-col overflow-hidden select-none">
+      {/* Hidden device media input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        onChange={handleDeviceUpload}
+        className="hidden"
+      />
+
+      {/* Toast */}
+      {toast && (
+        <div className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-[90] px-4 py-1.5 rounded-full bg-zinc-900/95 border border-zinc-700 text-xs font-medium text-white shadow-2xl">
+          {toast}
+        </div>
+      )}
+
+      {/* =========================================
+          STEP 1: NEW POST GALLERY SCREEN
+          ========================================= */}
+      {step === 'gallery' && (
+        <div className="flex-1 flex flex-col min-h-0 bg-black">
+          {/* Top bar: X | New post | Next */}
+          <div className="px-4 pt-[max(env(safe-area-inset-top),10px)] pb-2.5 flex items-center justify-between border-b border-zinc-900 shrink-0 bg-black">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close new post"
+              className="p-1 text-white hover:opacity-75 transition-opacity"
+            >
+              <X size={26} />
+            </button>
+            <h1 className="text-[16px] font-bold tracking-tight text-white">
+              New post
+            </h1>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedItems.length === 0) return;
+                setStep('edit');
+              }}
+              className="text-[15px] font-bold text-[#0095f6] hover:text-sky-400 active:opacity-75 transition-opacity"
+            >
+              Next
+            </button>
           </div>
 
-          <button
-            onClick={onClose}
-            className="text-zinc-400 hover:text-white p-1 rounded-full hover:bg-zinc-800"
+          {/* Top half: Large live preview with pinch/crop & aspect ratio toggle */}
+          <div
+            className="relative w-full h-[42dvh] min-h-[260px] bg-black flex items-center justify-center overflow-hidden shrink-0 border-b border-zinc-900 touch-none"
+            onWheel={handlePreviewWheel}
+            onPointerDown={handlePreviewPointerDown}
+            onPointerMove={handlePreviewPointerMove}
+            onPointerUp={handlePreviewPointerUp}
+            onPointerLeave={handlePreviewPointerUp}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
           >
-            <X size={20} />
-          </button>
-        </div>
-
-        {/* TABS SELECTOR */}
-        <div className="grid grid-cols-4 border-b border-zinc-800 text-xs font-semibold text-center">
-          <button
-            type="button"
-            onClick={() => setActiveTab('vibe')}
-            className={`py-3 flex items-center justify-center gap-1.5 transition-all ${
-              activeTab === 'vibe'
-                ? 'bg-gradient-to-r from-pink-500/20 to-purple-500/20 text-pink-400 border-b-2 border-pink-500'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Sparkles size={14} />
-            <span>Today Vibe ✨</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('post')}
-            className={`py-3 flex items-center justify-center gap-1.5 transition-all ${
-              activeTab === 'post'
-                ? 'bg-gradient-to-r from-pink-500/20 to-purple-500/20 text-pink-400 border-b-2 border-pink-500'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Camera size={14} />
-            <span>Post</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('reel')}
-            className={`py-3 flex items-center justify-center gap-1.5 transition-all ${
-              activeTab === 'reel'
-                ? 'bg-gradient-to-r from-pink-500/20 to-purple-500/20 text-pink-400 border-b-2 border-pink-500'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Film size={14} />
-            <span>Reel</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('status')}
-            className={`py-3 flex items-center justify-center gap-1.5 transition-all ${
-              activeTab === 'status'
-                ? 'bg-gradient-to-r from-pink-500/20 to-purple-500/20 text-pink-400 border-b-2 border-pink-500'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Smile size={14} />
-            <span>Status Note</span>
-          </button>
-        </div>
-
-        {/* MODAL BODY */}
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
-          {/* MEDIA PREVIEW / SELECTOR (For Vibe, Post, Reel) */}
-          {activeTab !== 'status' && (
-            <div className="space-y-3">
-              {activeTab === 'vibe' && onOpenStoryCreator && (
-                <button
-                  type="button"
-                  onClick={onOpenStoryCreator}
-                  className="w-full py-2.5 px-3.5 bg-gradient-to-r from-amber-500 via-pink-500 to-purple-600 hover:opacity-95 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-pink-500/20 transition-all active:scale-98 border border-white/20"
-                >
-                  <Sparkles size={15} className="text-amber-200" />
-                  <span>Open Add to Story Editor (Music, Draw, Stickers & Effects)</span>
-                </button>
-              )}
-
-              {activeTab === 'reel' && onOpenReelsStudio && (
-                <button
-                  type="button"
-                  onClick={onOpenReelsStudio}
-                  className="w-full py-2.5 px-3.5 bg-gradient-to-r from-pink-600 via-purple-600 to-indigo-600 hover:from-pink-500 hover:to-indigo-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-pink-500/20 transition-all active:scale-98 border border-white/20"
-                >
-                  <Sparkles size={15} className="text-amber-300 animate-spin" />
-                  <span>Open Full Instagram Reels Studio (Camera, Audio & Multi-clip)</span>
-                </button>
-              )}
-
-              <label className="block text-xs font-semibold text-zinc-300">
-                {activeTab === 'reel' ? 'Or Choose Quick Reel Video' : 'Choose Photo or Upload'}
-              </label>
-
-              {/* Main Media Preview Frame */}
-              <div className="relative w-full h-56 bg-zinc-900 rounded-xl overflow-hidden border border-zinc-800 flex items-center justify-center">
-                {activeTab === 'reel' ? (
+            {activeItem && (
+              <div
+                className={`relative overflow-hidden transition-all duration-200 ${
+                  aspectRatio === 'square'
+                    ? 'h-full aspect-square max-w-full'
+                    : aspectRatio === 'portrait'
+                    ? 'h-full aspect-[4/5] max-w-full'
+                    : 'w-full h-full'
+                }`}
+              >
+                {activeItem.type === 'video' ? (
                   <video
-                    src={selectedVideo.videoUrl}
-                    poster={selectedVideo.posterUrl}
+                    src={activeItem.url}
                     autoPlay
                     loop
                     muted
+                    playsInline
                     className="w-full h-full object-cover"
+                    style={{
+                      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                    }}
                   />
                 ) : (
                   <img
-                    src={selectedImage}
-                    alt="Preview"
-                    className={`w-full h-full object-cover transition-all ${selectedFilter}`}
+                    src={activeItem.url}
+                    alt={activeItem.label}
+                    draggable={false}
+                    className="w-full h-full object-cover"
+                    style={{
+                      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                    }}
                   />
                 )}
-
-                {/* Upload Button Overlay */}
-                <label className="absolute bottom-3 right-3 bg-black/75 hover:bg-black/95 backdrop-blur-md px-3 py-1.5 rounded-lg text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer border border-white/20 transition-all shadow-lg active:scale-95">
-                  <Upload size={13} />
-                  <span>{activeTab === 'reel' ? 'Upload Reel Video' : 'Upload Photo'}</span>
-                  <input
-                    type="file"
-                    accept={activeTab === 'reel' ? 'video/*' : 'image/*'}
-                    onChange={activeTab === 'reel' ? handleVideoUpload : handleFileUpload}
-                    className="hidden"
-                  />
-                </label>
               </div>
+            )}
 
-              {/* Aesthetic Presets Picker */}
-              {activeTab !== 'reel' ? (
-                <div className="space-y-1.5">
-                  <span className="text-[11px] text-zinc-500">Or pick an aesthetic vibe preset:</span>
-                  <div className="grid grid-cols-6 gap-2">
-                    {aestheticPresets.map((preset) => (
-                      <div
-                        key={preset.name}
-                        onClick={() => setSelectedImage(preset.url)}
-                        className={`relative aspect-square rounded-lg overflow-hidden cursor-pointer border-2 transition-all ${
-                          selectedImage === preset.url
-                            ? 'border-pink-500 scale-105'
-                            : 'border-transparent opacity-70 hover:opacity-100'
-                        }`}
-                      >
-                        <img
-                          src={preset.url}
-                          alt={preset.name}
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
+            {/* Aspect Ratio Toggle (Bottom-left of preview) */}
+            <button
+              type="button"
+              onClick={handleCycleAspect}
+              aria-label="Toggle crop ratio"
+              className="absolute bottom-3 left-3 w-8 h-8 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-md border border-white/15 flex items-center justify-center text-white"
+            >
+              {aspectRatio === 'full' ? (
+                <Minimize2 size={15} />
+              ) : aspectRatio === 'portrait' ? (
+                <RectangleVertical size={15} />
               ) : (
-                <div className="space-y-1.5">
-                  <span className="text-[11px] text-zinc-500">Pick video preset:</span>
-                  <div className="grid grid-cols-4 gap-2">
-                    {reelVideoPresets.map((vp) => (
-                      <div
-                        key={vp.name}
-                        onClick={() => setSelectedVideo(vp)}
-                        className={`p-2 rounded-lg bg-zinc-900 border cursor-pointer text-xs truncate transition-all ${
-                          selectedVideo.name === vp.name
-                            ? 'border-pink-500 text-pink-400 bg-pink-500/10'
-                            : 'border-zinc-800 text-zinc-400 hover:text-white'
-                        }`}
-                      >
-                        {vp.name}
-                      </div>
-                    ))}
-                  </div>
+                <Maximize2 size={15} />
+              )}
+            </button>
+
+            <span className="absolute bottom-3 right-3 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md text-[10px] font-semibold text-zinc-200">
+              {aspectRatio === 'square'
+                ? '1:1'
+                : aspectRatio === 'portrait'
+                ? '4:5'
+                : 'Full'}
+              {zoom > 1 ? ` • ${zoom.toFixed(1)}x` : ''}
+            </span>
+          </div>
+
+          {/* Middle bar: Recents v | Drafts | Select */}
+          <div className="px-3.5 py-2.5 flex items-center justify-between bg-black shrink-0 relative">
+            <div className="flex items-center gap-3 relative">
+              <button
+                type="button"
+                onClick={() => setShowAlbumDropdown((prev) => !prev)}
+                className="flex items-center gap-1 text-[15px] font-bold text-white"
+              >
+                <span>{albumFilter}</span>
+                <ChevronDown size={16} />
+              </button>
+
+              {showAlbumDropdown && (
+                <div className="absolute left-0 top-full mt-2 w-40 bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden shadow-2xl z-30">
+                  {(['Recents', 'Photos', 'Videos', 'Favorites'] as const).map((alb) => (
+                    <button
+                      key={alb}
+                      type="button"
+                      onClick={() => {
+                        setAlbumFilter(alb);
+                        setShowAlbumDropdown(false);
+                      }}
+                      className={`w-full px-3.5 py-2.5 text-xs text-left flex items-center justify-between hover:bg-zinc-800 ${
+                        albumFilter === alb
+                          ? 'text-[#0095f6] font-bold'
+                          : 'text-zinc-200'
+                      }`}
+                    >
+                      <span>{alb}</span>
+                      {albumFilter === alb && <Check size={13} />}
+                    </button>
+                  ))}
                 </div>
               )}
 
-              {/* Filter Row for Post */}
-              {activeTab === 'post' && (
-                <div className="space-y-1.5 pt-1">
-                  <span className="text-[11px] text-zinc-500">Filter:</span>
-                  <div className="flex gap-2 overflow-x-auto no-scrollbar">
-                    {filters.map((f) => (
-                      <button
-                        type="button"
-                        key={f.name}
-                        onClick={() => setSelectedFilter(f.filterClass)}
-                        className={`px-3 py-1 rounded-md text-xs font-medium border transition-colors ${
-                          selectedFilter === f.filterClass
-                            ? 'bg-white text-black border-white'
-                            : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-700'
+              <button
+                type="button"
+                onClick={() => setShowDraftsSheet(true)}
+                className="px-2.5 py-1 rounded-full bg-zinc-900 hover:bg-zinc-800 text-xs font-semibold text-zinc-200 flex items-center gap-1"
+              >
+                <FileStack size={12} />
+                <span>Drafts{drafts.length > 0 ? ` (${drafts.length})` : ''}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Upload from device"
+                className="w-8 h-8 rounded-full bg-zinc-900 hover:bg-zinc-800 flex items-center justify-center text-white"
+              >
+                <Upload size={14} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSelectMode((prev) => {
+                    const next = !prev;
+                    if (!next && activeItem) setSelectedIds([activeItem.id]);
+                    return next;
+                  });
+                }}
+                className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
+                  isSelectMode
+                    ? 'bg-[#0095f6] border-[#0095f6] text-white'
+                    : 'bg-zinc-900 border-zinc-700 text-white hover:bg-zinc-800'
+                }`}
+              >
+                {isSelectMode ? `Select (${selectedIds.length})` : 'Select'}
+              </button>
+            </div>
+          </div>
+
+          {/* Bottom half: 3-column gallery grid starting with Camera tile */}
+          <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar bg-black">
+            <div className="grid grid-cols-3 gap-[1.5px]">
+              {/* Camera tile */}
+              <button
+                type="button"
+                onClick={() => setStep('camera')}
+                className="aspect-square bg-zinc-900 hover:bg-zinc-800 flex flex-col items-center justify-center gap-1.5 text-white transition-colors"
+              >
+                <Camera size={26} />
+                <span className="text-[11px] font-medium text-zinc-300">Camera</span>
+              </button>
+
+              {/* Media tiles */}
+              {filteredGallery.map((item) => {
+                const idx = selectedIds.indexOf(item.id);
+                const isSelected = idx !== -1;
+                const isActive = activeItem?.id === item.id;
+
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectGalleryItem(item)}
+                    className={`relative aspect-square bg-zinc-900 overflow-hidden group ${
+                      isActive ? 'opacity-100' : 'opacity-90 hover:opacity-100'
+                    }`}
+                  >
+                    {item.type === 'video' ? (
+                      <video
+                        src={item.url}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <img
+                        src={item.url}
+                        alt={item.label}
+                        className="w-full h-full object-cover"
+                        loading="lazy"
+                      />
+                    )}
+
+                    {/* Video duration badge */}
+                    {item.type === 'video' && (
+                      <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[10px] font-semibold text-white flex items-center gap-0.5">
+                        <Play size={8} className="fill-white" />
+                        {item.duration || '0:15'}
+                      </span>
+                    )}
+
+                    {/* Multi-select numbered badge */}
+                    {isSelectMode && (
+                      <span
+                        className={`absolute top-1.5 right-1.5 w-6 h-6 rounded-full border-2 flex items-center justify-center text-[11px] font-bold ${
+                          isSelected
+                            ? 'bg-[#0095f6] border-white text-white'
+                            : 'bg-black/40 border-white/80 text-transparent'
                         }`}
                       >
-                        {f.name}
+                        {isSelected ? idx + 1 : ''}
+                      </span>
+                    )}
+
+                    {/* Active preview white scrim */}
+                    {isActive && !isSelectMode && (
+                      <div className="absolute inset-0 bg-white/20 ring-2 ring-inset ring-white/70 pointer-events-none" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Bottom Mode Switcher */}
+          <div className="bg-black border-t border-zinc-900 px-4 pt-2.5 pb-[max(env(safe-area-inset-bottom),12px)] flex items-center justify-center gap-6 shrink-0">
+            {(['post', 'story', 'instant', 'reel'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => handleModeSwitch(m)}
+                className={`text-[12px] tracking-[0.08em] uppercase transition-colors ${
+                  m === 'post'
+                    ? 'text-white font-bold'
+                    : 'text-zinc-500 font-medium hover:text-zinc-300'
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* =========================================
+          STEP 2: POST EDIT SCREEN
+          ========================================= */}
+      {step === 'edit' && activeItem && (
+        <div className="flex-1 flex flex-col min-h-0 bg-black">
+          {/* Top Bar: Back | Audio Pill | Next */}
+          <div className="px-4 pt-[max(env(safe-area-inset-top),10px)] pb-2 flex items-center justify-between gap-2 shrink-0 bg-black">
+            <button
+              type="button"
+              onClick={() => {
+                stopAudioPreview();
+                setStep('gallery');
+              }}
+              aria-label="Back to gallery"
+              className="p-1 text-white hover:opacity-75"
+            >
+              <ChevronLeft size={26} />
+            </button>
+
+            {/* Top Audio Pill (auto-playing with clean mute/unmute toggle) */}
+            <div className="flex items-center max-w-[65%] bg-zinc-900 border border-zinc-800 rounded-full overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowAudioSheet(true)}
+                className="px-3 py-1.5 flex items-center gap-1.5 min-w-0 text-xs font-semibold text-white hover:bg-zinc-800"
+              >
+                <Music size={13} className={selectedMusic ? 'text-[#0095f6]' : 'text-zinc-300'} />
+                <span className="truncate">
+                  {selectedMusic ? selectedMusic.title : 'Add audio'}
+                </span>
+              </button>
+              {selectedMusic && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setIsAudioMuted((m) => !m)}
+                    aria-label={isAudioMuted ? 'Unmute audio' : 'Mute audio'}
+                    className="px-1.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+                  >
+                    {isAudioMuted ? (
+                      <VolumeX size={13} className="text-zinc-400" />
+                    ) : (
+                      <Volume2 size={13} className="text-[#0095f6]" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopAudioPreview();
+                      setSelectedMusic(null);
+                    }}
+                    aria-label="Remove audio"
+                    className="pr-2.5 pl-1 py-1.5 text-zinc-400 hover:text-white"
+                  >
+                    <X size={13} />
+                  </button>
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setStep('share')}
+              className="text-[15px] font-bold text-[#0095f6] hover:text-sky-400"
+            >
+              Next
+            </button>
+          </div>
+
+          {/* Full-screen editable preview */}
+          <div className="flex-1 min-h-0 flex items-center justify-center px-2 py-2 bg-black overflow-hidden">
+            <div
+              ref={editStageRef}
+              onPointerMove={handleStagePointerMove}
+              onPointerUp={() => setDraggingOverlay(null)}
+              onPointerLeave={() => setDraggingOverlay(null)}
+              className={`relative overflow-hidden bg-zinc-950 rounded-2xl transition-all duration-200 touch-none ${
+                aspectRatio === 'square'
+                  ? 'w-full max-w-[440px] aspect-square'
+                  : aspectRatio === 'portrait'
+                  ? 'h-full max-h-full aspect-[4/5]'
+                  : 'w-full h-full'
+              }`}
+            >
+              {activeItem.type === 'video' ? (
+                <video
+                  src={activeItem.url}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  className="w-full h-full object-cover"
+                  style={{ filter: combinedFilterCss || undefined }}
+                />
+              ) : (
+                <img
+                  src={activeItem.url}
+                  alt={activeItem.label}
+                  draggable={false}
+                  className="w-full h-full object-cover"
+                  style={{ filter: combinedFilterCss || undefined }}
+                />
+              )}
+
+              {/* Vignette overlay */}
+              {vignette > 0 && (
+                <div
+                  className="absolute inset-0 pointer-events-none"
+                  style={{
+                    background: `radial-gradient(circle, transparent 40%, rgba(0,0,0,${(vignette / 100) * 0.78}) 100%)`,
+                  }}
+                />
+              )}
+
+              {/* Multi-photo indicator */}
+              {selectedItems.length > 1 && (
+                <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full bg-black/65 text-[11px] font-semibold text-white">
+                  1/{selectedItems.length}
+                </span>
+              )}
+
+              {/* Text Overlays */}
+              {textOverlays.map((item) => (
+                <div
+                  key={item.id}
+                  onPointerDown={() => setDraggingOverlay({ kind: 'text', id: item.id })}
+                  onDoubleClick={() =>
+                    setTextOverlays((prev) => prev.filter((t) => t.id !== item.id))
+                  }
+                  style={{
+                    left: `${item.x}%`,
+                    top: `${item.y}%`,
+                    color: item.color,
+                    backgroundColor: item.bg ? 'rgba(0,0,0,0.7)' : 'transparent',
+                  }}
+                  className="absolute -translate-x-1/2 -translate-y-1/2 px-3 py-1 rounded-lg text-lg font-bold cursor-move max-w-[80%] text-center shadow-lg"
+                >
+                  {item.text}
+                </div>
+              ))}
+
+              {/* Stamp Overlays */}
+              {stampOverlays.map((item) => (
+                <div
+                  key={item.id}
+                  onPointerDown={() => setDraggingOverlay({ kind: 'stamp', id: item.id })}
+                  onDoubleClick={() =>
+                    setStampOverlays((prev) => prev.filter((s) => s.id !== item.id))
+                  }
+                  style={{
+                    left: `${item.x}%`,
+                    top: `${item.y}%`,
+                  }}
+                  className="absolute -translate-x-1/2 -translate-y-1/2 text-4xl cursor-move drop-shadow-lg"
+                >
+                  {item.content}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Active Edit Tool Panel */}
+          {activeTool !== 'none' && (
+            <div className="bg-[#0e0e0e] border-t border-zinc-900 px-4 py-3 space-y-3 shrink-0">
+              {activeTool === 'text' && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={draftText}
+                      onChange={(e) => setDraftText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleAddTextOverlay();
+                      }}
+                      placeholder="Type text overlay…"
+                      className="flex-1 bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-zinc-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddTextOverlay}
+                      className="px-4 py-2 rounded-xl bg-[#0095f6] text-xs font-bold text-white"
+                    >
+                      Add
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      {['#ffffff', '#000000', '#0095f6', '#ec4899', '#f59e0b', '#22c55e'].map(
+                        (c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setDraftTextColor(c)}
+                            style={{ backgroundColor: c }}
+                            className={`w-6 h-6 rounded-full border-2 ${
+                              draftTextColor === c ? 'border-white scale-110' : 'border-zinc-700'
+                            }`}
+                          />
+                        )
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDraftTextBg((b) => !b)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                        draftTextBg
+                          ? 'bg-white text-black border-white'
+                          : 'bg-zinc-900 text-zinc-300 border-zinc-700'
+                      }`}
+                    >
+                      Bg {draftTextBg ? 'On' : 'Off'}
+                    </button>
+                  </div>
+                  {textOverlays.length > 0 && (
+                    <p className="text-[10px] text-zinc-500">
+                      Drag text to move • Double-tap to remove
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {activeTool === 'overlay' && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-300">Add overlay</span>
+                    {stampOverlays.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setStampOverlays([])}
+                        className="text-[11px] text-rose-400"
+                      >
+                        Clear all
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-8 gap-2">
+                    {OVERLAY_STAMPS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() =>
+                          setStampOverlays((prev) => [
+                            ...prev,
+                            { id: `stk_${Date.now()}`, content: emoji, x: 50, y: 50 },
+                          ])
+                        }
+                        className="text-2xl py-1 rounded-lg hover:bg-zinc-800 active:scale-90 transition-transform"
+                      >
+                        {emoji}
                       </button>
                     ))}
                   </div>
                 </div>
               )}
-            </div>
-          )}
 
-          {/* VIBE MOOD TAGS (For Today Vibe & Status Note) */}
-          {(activeTab === 'vibe' || activeTab === 'status') && (
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-zinc-300">
-                Pick your Mood / Status Sticker:
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {vibeMoodPresets.map((mood) => (
-                  <button
-                    type="button"
-                    key={mood.label}
-                    onClick={() => setSelectedMood(mood)}
-                    className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-all flex items-center gap-1.5 ${
-                      selectedMood.label === mood.label
-                        ? 'bg-gradient-to-r from-pink-600 to-purple-600 text-white border-pink-400 shadow-md scale-105'
-                        : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-white'
-                    }`}
-                  >
-                    <span>{mood.emoji}</span>
-                    <span>{mood.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* CAPTION / STATUS TEXT */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-zinc-300">
-              {activeTab === 'status'
-                ? 'Your 24h Status Note'
-                : activeTab === 'vibe'
-                ? 'Vibe Story Text'
-                : 'Caption'}
-            </label>
-            <textarea
-              value={activeTab === 'vibe' || activeTab === 'status' ? statusText : caption}
-              onChange={(e) =>
-                activeTab === 'vibe' || activeTab === 'status'
-                  ? setStatusText(e.target.value)
-                  : setCaption(e.target.value)
-              }
-              rows={activeTab === 'status' ? 2 : 3}
-              placeholder={
-                activeTab === 'vibe'
-                  ? 'Say something about your today vibe ✨...'
-                  : activeTab === 'status'
-                  ? 'What’s your current vibe? e.g. Studio session 🎧'
-                  : 'Write a caption, tags #movixa #vibes...'
-              }
-              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl p-3 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
-            />
-
-            {/* Quick Hashtag Chips for Reels and Posts */}
-            {(activeTab === 'reel' || activeTab === 'post') && (
-              <div className="flex items-center gap-1.5 flex-wrap pt-1">
-                <span className="text-[10px] text-zinc-500 font-medium">Add Tags:</span>
-                {['#reels', '#movixa', '#vibe', '#trending', '#dhaka', '#viral'].map((tag) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    onClick={() => setCaption((prev) => `${prev} ${tag}`.trim())}
-                    className="text-[10px] bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-pink-500/50 text-pink-400 px-2 py-0.5 rounded-full transition-colors active:scale-95"
-                  >
-                    {tag}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* GOOGLE MAPS LOCATION TAG (For Vibe, Post, Reel) */}
-          {activeTab !== 'status' && (
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-zinc-300 flex items-center gap-1">
-                <MapPin size={13} className="text-pink-400" />
-                <span>Tag Location (Google Maps)</span>
-              </label>
-
-              <div className="flex gap-2">
-                <select
-                  value={selectedLocation.name}
-                  onChange={(e) => {
-                    const match = popularLocations.find((l) => l.name === e.target.value);
-                    if (match) setSelectedLocation(match);
-                  }}
-                  className="flex-1 bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-pink-500"
-                >
-                  {popularLocations.map((loc) => (
-                    <option key={loc.name} value={loc.name}>
-                      📍 {loc.name}
-                    </option>
-                  ))}
-                </select>
-
-                <input
-                  type="text"
-                  value={customLocationName}
-                  onChange={(e) => setCustomLocationName(e.target.value)}
-                  placeholder="Or enter place name..."
-                  className="flex-1 bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* MUSIC TRACK PICKER (Full Catalog Search, Categories & Real Previews) */}
-          {activeTab !== 'status' && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
-                  <Music size={14} className="text-pink-400" />
-                  <span>Add Music / Song</span>
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    stopSelectedPreview();
-                    setShowMusicPicker(true);
-                  }}
-                  className="text-[11px] text-pink-400 hover:text-pink-300 font-semibold"
-                >
-                  {selectedMusic ? 'Change song' : 'Browse all songs'}
-                </button>
-              </div>
-
-              {selectedMusic ? (
-                <div className="p-2.5 rounded-xl bg-zinc-900 border border-pink-500/40 flex items-center gap-3">
-                  <img
-                    src={selectedMusic.coverUrl}
-                    alt={selectedMusic.title}
-                    className="w-11 h-11 rounded-lg object-cover shrink-0 bg-zinc-800"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-white truncate">
-                      {selectedMusic.title}
-                    </p>
-                    <p className="text-[11px] text-zinc-400 truncate">
-                      {selectedMusic.artist} • {selectedMusic.durationLabel}
-                    </p>
-                    {previewError && (
-                      <p className="text-[10px] text-rose-400 mt-0.5">{previewError}</p>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={toggleSelectedPreview}
-                    aria-label={isPreviewPlaying ? 'Pause song preview' : 'Play song preview'}
-                    className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-colors ${
-                      previewError
-                        ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                        : isPreviewPlaying || isPreviewBuffering
-                        ? 'bg-pink-500 text-white'
-                        : 'bg-zinc-800 hover:bg-zinc-700 text-white'
-                    }`}
-                  >
-                    {isPreviewBuffering ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : previewError ? (
-                      <RotateCcw size={13} />
-                    ) : isPreviewPlaying ? (
-                      <Pause size={13} className="fill-white" />
-                    ) : (
-                      <Play size={13} className="fill-white ml-0.5" />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      stopSelectedPreview();
-                      setSelectedMusic(null);
-                    }}
-                    aria-label="Remove selected song"
-                    className="p-1.5 text-zinc-400 hover:text-white rounded-full hover:bg-zinc-800 shrink-0"
-                  >
-                    <X size={15} />
-                  </button>
+              {activeTool === 'filter' && (
+                <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1">
+                  {FILTERS.map((f) => {
+                    const active = selectedFilterId === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setSelectedFilterId(f.id)}
+                        className="flex flex-col items-center gap-1 shrink-0"
+                      >
+                        <div
+                          className={`w-16 h-16 rounded-lg overflow-hidden border-2 ${
+                            active ? 'border-[#0095f6]' : 'border-transparent'
+                          }`}
+                        >
+                          <img
+                            src={activeItem.url}
+                            alt={f.name}
+                            className="w-full h-full object-cover"
+                            style={{ filter: f.css || undefined }}
+                          />
+                        </div>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            active ? 'text-white' : 'text-zinc-500'
+                          }`}
+                        >
+                          {f.name}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    stopSelectedPreview();
-                    setShowMusicPicker(true);
-                  }}
-                  className="w-full p-3 rounded-xl bg-zinc-900 hover:bg-zinc-800/90 border border-dashed border-zinc-700 hover:border-pink-500/60 flex items-center justify-between transition-colors text-left"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-lg bg-pink-500/15 text-pink-400 flex items-center justify-center shrink-0">
-                      <Music size={16} />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-white">Choose from full music catalog</p>
-                      <p className="text-[11px] text-zinc-400 truncate">
-                        All / Trending, Bengali, Hindi, English, Punjabi, Tamil, Lo-fi, Party &amp; Devotional
-                      </p>
-                    </div>
+              )}
+
+              {activeTool === 'edit' && (
+                <div className="space-y-2 max-h-40 overflow-y-auto no-scrollbar">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-300">Adjustments</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBrightness(100);
+                        setContrast(100);
+                        setSaturation(100);
+                        setWarmth(0);
+                        setVignette(0);
+                      }}
+                      className="text-[11px] text-[#0095f6] flex items-center gap-1"
+                    >
+                      <RotateCcw size={11} />
+                      Reset
+                    </button>
                   </div>
-                  <span className="text-[11px] font-semibold text-pink-400 shrink-0 pl-2">
-                    Browse
-                  </span>
-                </button>
+                  {[
+                    { label: 'Brightness', val: brightness, min: 50, max: 150, set: setBrightness },
+                    { label: 'Contrast', val: contrast, min: 50, max: 150, set: setContrast },
+                    { label: 'Saturation', val: saturation, min: 0, max: 200, set: setSaturation },
+                    { label: 'Warmth', val: warmth, min: -100, max: 100, set: setWarmth },
+                    { label: 'Vignette', val: vignette, min: 0, max: 100, set: setVignette },
+                  ].map((ctrl) => (
+                    <div key={ctrl.label} className="flex items-center gap-3">
+                      <span className="w-20 text-[11px] text-zinc-400">{ctrl.label}</span>
+                      <input
+                        type="range"
+                        min={ctrl.min}
+                        max={ctrl.max}
+                        value={ctrl.val}
+                        onChange={(e) => ctrl.set(Number(e.target.value))}
+                        className="flex-1 accent-[#0095f6]"
+                      />
+                      <span className="w-8 text-right text-[11px] text-zinc-300 tabular-nums">
+                        {ctrl.val}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {activeTool === 'ratio' && (
+                <div className="flex items-center justify-center gap-3">
+                  {(
+                    [
+                      { id: 'portrait', label: '4:5 Portrait', icon: RectangleVertical },
+                      { id: 'square', label: '1:1 Square', icon: Square },
+                      { id: 'full', label: 'Full', icon: Maximize2 },
+                    ] as const
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const active = aspectRatio === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setAspectRatio(opt.id)}
+                        className={`flex-1 py-2.5 rounded-xl border text-xs font-semibold flex flex-col items-center gap-1 ${
+                          active
+                            ? 'bg-white text-black border-white'
+                            : 'bg-zinc-900 text-zinc-300 border-zinc-800'
+                        }`}
+                      >
+                        <Icon size={16} />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}
 
-          {/* SUBMIT BUTTON */}
-          <div className="pt-3">
-            <button
-              type="submit"
-              onClick={() => stopSelectedPreview()}
-              className="w-full py-3 bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white font-bold text-sm rounded-xl shadow-lg shadow-pink-500/25 transition-all flex items-center justify-center gap-2"
-            >
-              <Sparkles size={16} />
-              <span>
-                {activeTab === 'vibe'
-                  ? 'Share to Today Vibe ✨'
-                  : activeTab === 'post'
-                  ? 'Share Post'
-                  : activeTab === 'reel'
-                  ? 'Publish Reel'
-                  : 'Update Status Note'}
-              </span>
-            </button>
+          {/* Bottom Toolbar: Audio | Text | Overlay | Filter | Edit | Ratio */}
+          <div className="bg-black border-t border-zinc-900 px-2 pt-2.5 pb-[max(env(safe-area-inset-bottom),12px)] grid grid-cols-6 gap-1 shrink-0">
+            {[
+              {
+                id: 'audio',
+                label: 'Audio',
+                icon: Music,
+                active: Boolean(selectedMusic),
+                onClick: () => setShowAudioSheet(true),
+              },
+              {
+                id: 'text',
+                label: 'Text',
+                icon: Type,
+                active: activeTool === 'text',
+                onClick: () => setActiveTool(activeTool === 'text' ? 'none' : 'text'),
+              },
+              {
+                id: 'overlay',
+                label: 'Overlay',
+                icon: Layers,
+                active: activeTool === 'overlay',
+                onClick: () => setActiveTool(activeTool === 'overlay' ? 'none' : 'overlay'),
+              },
+              {
+                id: 'filter',
+                label: 'Filter',
+                icon: Sparkles,
+                active: activeTool === 'filter',
+                onClick: () => setActiveTool(activeTool === 'filter' ? 'none' : 'filter'),
+              },
+              {
+                id: 'edit',
+                label: 'Edit',
+                icon: SlidersHorizontal,
+                active: activeTool === 'edit',
+                onClick: () => setActiveTool(activeTool === 'edit' ? 'none' : 'edit'),
+              },
+              {
+                id: 'ratio',
+                label: 'Ratio',
+                icon: Maximize2,
+                active: activeTool === 'ratio',
+                onClick: () => setActiveTool(activeTool === 'ratio' ? 'none' : 'ratio'),
+              },
+            ].map((tool) => {
+              const Icon = tool.icon;
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  onClick={tool.onClick}
+                  className={`py-1.5 rounded-xl flex flex-col items-center gap-1 transition-colors ${
+                    tool.active ? 'text-[#0095f6]' : 'text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  <Icon size={20} />
+                  <span className="text-[10px] font-medium">{tool.label}</span>
+                </button>
+              );
+            })}
           </div>
-        </form>
-      </div>
+        </div>
+      )}
 
-      {/* FULL PAGINATED MUSIC PICKER MODAL */}
-      {showMusicPicker && (
+      {/* =========================================
+          STEP 3: TWO-STEP "NEW POST" & "MORE OPTIONS" FLOW
+          ========================================= */}
+      {step === 'share' && activeItem && (
+        <PostShareFlow
+          mediaUrl={activeItem.url}
+          mediaType={activeItem.type}
+          mediaCount={selectedItems.length}
+          currentUser={currentUser}
+          users={users}
+          initialCaption={caption}
+          initialLocationName={locationName}
+          initialAudience={audience}
+          initialFilterId={selectedFilterId}
+          filters={FILTERS}
+          combinedFilterCss={combinedFilterCss}
+          selectedMusic={selectedMusic}
+          isAudioMuted={isAudioMuted}
+          onToggleMute={() => setIsAudioMuted((m) => !m)}
+          onOpenAudioPicker={() => setShowAudioSheet(true)}
+          onRemoveMusic={() => {
+            stopAudioPreview();
+            setSelectedMusic(null);
+          }}
+          onSelectFilter={(fid) => setSelectedFilterId(fid)}
+          onBack={() => setStep('edit')}
+          onSaveDraft={(nextCaption, nextLoc, nextAudience) => {
+            setCaption(nextCaption);
+            setLocationName(nextLoc);
+            setAudience(nextAudience);
+            handleSaveDraft();
+          }}
+          onShowToast={showToast}
+          onPublish={(payload: PostSharePayload) => {
+            stopAudioPreview();
+            const images = selectedItems.map((item) => item.url);
+            const newPost: Post = {
+              id: `post_${Date.now()}`,
+              userId: currentUser.id,
+              username: currentUser.username,
+              userAvatar: currentUser.avatar,
+              verified: Boolean(currentUser.verified),
+              location: payload.location,
+              images,
+              caption: payload.caption,
+              likesCount: 0,
+              isLiked: false,
+              isSaved: false,
+              commentsCount: 0,
+              timestamp: payload.scheduledAt ? 'SCHEDULED' : 'JUST NOW',
+              comments: [],
+              musicTrackId: selectedMusic?.trackId,
+              musicTrack: selectedMusic
+                ? `${selectedMusic.title} - ${selectedMusic.artist}`
+                : undefined,
+              musicArtist: selectedMusic?.artist,
+              musicPreviewUrl: selectedMusic?.previewUrl,
+              musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
+              aspectRatio:
+                aspectRatio === 'portrait'
+                  ? 'portrait'
+                  : aspectRatio === 'square'
+                  ? 'square'
+                  : 'portrait',
+              audience: payload.audience,
+              filterStyle: payload.filterStyle,
+              drawingDataUrl: payload.drawingDataUrl,
+              poll: payload.poll,
+              prompt: payload.prompt,
+              taggedPeople: payload.taggedPeople,
+              mentions: payload.mentions,
+              linkUrl: payload.linkUrl,
+              linkLabel: payload.linkLabel,
+              aiLabel: payload.aiLabel,
+              postOnlyToProfile: payload.postOnlyToProfile,
+              alsoShareOn: payload.alsoShareOn.length ? payload.alsoShareOn : undefined,
+              reminder: payload.reminder,
+              boostPost: payload.boostPost,
+              boostGoal: payload.boostGoal,
+              productDetails: payload.productDetails,
+              scheduledAt: payload.scheduledAt,
+              commentsDisabled: payload.commentsDisabled,
+              hideLikeCount: payload.hideLikeCount,
+              hideShareCount: payload.hideShareCount,
+            };
+
+            onAddPost(newPost);
+
+            // Real internal cross-post to Story when selected
+            if (payload.alsoShareOn.includes('story')) {
+              const crossStory: TodayVibeStory = {
+                id: `story_cross_${Date.now()}`,
+                userId: currentUser.id,
+                username: currentUser.username,
+                userAvatar: currentUser.avatar,
+                verified: Boolean(currentUser.verified),
+                mediaUrl: activeItem.url,
+                mediaType: activeItem.type,
+                statusText: payload.caption || undefined,
+                musicTrackId: selectedMusic?.trackId,
+                musicTrack: selectedMusic
+                  ? `${selectedMusic.title} • ${selectedMusic.artist}`
+                  : undefined,
+                musicArtist: selectedMusic?.artist,
+                musicPreviewUrl: selectedMusic?.previewUrl,
+                musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
+                aiLabel: payload.aiLabel,
+                drawingDataUrl: payload.drawingDataUrl,
+                createdAt: 'Just now',
+                viewed: false,
+                likesCount: 0,
+                isLiked: false,
+                audience: payload.audience === 'close_friends' ? 'close_friends' : 'everyone',
+              };
+              onAddStory(crossStory);
+            }
+
+            // Real internal cross-post to Reels feed when selected on a video
+            if (payload.alsoShareOn.includes('reels_feed') && activeItem.type === 'video') {
+              const crossReel: Reel = {
+                id: `reel_cross_${Date.now()}`,
+                userId: currentUser.id,
+                username: currentUser.username,
+                userAvatar: currentUser.avatar,
+                verified: Boolean(currentUser.verified),
+                videoUrl: activeItem.url,
+                posterUrl: activeItem.url,
+                caption: payload.caption,
+                likesCount: 0,
+                isLiked: false,
+                commentsCount: 0,
+                sharesCount: 0,
+                viewsCount: 0,
+                isSaved: false,
+                musicTrackId: selectedMusic?.trackId,
+                musicTrack: selectedMusic?.title || 'Original Audio',
+                musicArtist: selectedMusic?.artist || currentUser.name,
+                musicPreviewUrl: selectedMusic?.previewUrl,
+                musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
+                location: payload.location,
+                comments: [],
+              };
+              onAddReel(crossReel);
+            }
+
+            try {
+              confetti({
+                particleCount: 45,
+                spread: 65,
+                origin: { y: 0.6 },
+                colors: ['#0095f6', '#ec4899', '#8b5cf6'],
+              });
+            } catch {
+              // ignore
+            }
+
+            onClose();
+          }}
+        />
+      )}
+
+      {/* Drafts Sheet */}
+      {showDraftsSheet && (
+        <div
+          className="fixed inset-0 z-[65] bg-black/75 backdrop-blur-sm flex items-end"
+          onClick={() => setShowDraftsSheet(false)}
+        >
+          <div
+            className="w-full max-h-[65dvh] bg-[#121212] border-t border-zinc-800 rounded-t-3xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between shrink-0">
+              <span className="text-sm font-bold text-white">Drafts</span>
+              <button
+                type="button"
+                onClick={() => setShowDraftsSheet(false)}
+                className="text-zinc-400 hover:text-white"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto no-scrollbar p-4">
+              {drafts.length === 0 ? (
+                <p className="py-12 text-center text-xs text-zinc-500">
+                  No saved post drafts yet.
+                </p>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
+                  {drafts.map((d) => (
+                    <div
+                      key={d.id}
+                      onClick={() => handleRestoreDraft(d)}
+                      className="relative aspect-square rounded-xl overflow-hidden bg-zinc-900 cursor-pointer"
+                    >
+                      <img
+                        src={d.images[0]}
+                        alt="Draft"
+                        className="w-full h-full object-cover"
+                      />
+                      <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-[10px] text-white">
+                        {d.updatedAt}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteDraft(d.id);
+                        }}
+                        className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/70 flex items-center justify-center text-rose-400"
+                        aria-label="Delete draft"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Instagram-Style Audio Sheet (For you / Trending / Saved / Original audio) */}
+      {showAudioSheet && (
+        <ComposerAudioSheet
+          selectedTrackId={selectedMusic?.id}
+          currentUsername={currentUser.username}
+          onSelectTrack={(track) => {
+            setSelectedMusic(track);
+            setIsAudioMuted(false);
+          }}
+          onOpenFullCatalog={() => {
+            setShowAudioSheet(false);
+            setShowFullMusicModal(true);
+          }}
+          onClose={() => setShowAudioSheet(false)}
+        />
+      )}
+
+      {/* Full 9-Category iTunes Music Catalog Modal */}
+      {showFullMusicModal && (
         <StoryMusicPickerModal
-          title={
-            activeTab === 'post'
-              ? 'Add music to Post'
-              : activeTab === 'reel'
-              ? 'Add music to Reel'
-              : 'Add music to Story'
-          }
+          title="Add music to Post"
           selectedTrackId={selectedMusic?.id}
           onSelectTrack={(track) => {
             setSelectedMusic(track);
-            setPreviewError(null);
-            setShowMusicPicker(false);
+            setIsAudioMuted(false);
+            setShowFullMusicModal(false);
           }}
           onClearTrack={() => {
-            stopSelectedPreview();
+            stopAudioPreview();
             setSelectedMusic(null);
-            setShowMusicPicker(false);
+            setShowFullMusicModal(false);
           }}
-          onClose={() => setShowMusicPicker(false)}
+          onClose={() => setShowFullMusicModal(false)}
         />
       )}
     </div>

@@ -96,46 +96,55 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
         {/* USER LIST */}
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {filteredUsers.map((user) => {
-            const isSent = sentUsers[user.id];
-            return (
-              <div
-                key={user.id}
-                className="flex items-center justify-between p-2 rounded-xl hover:bg-zinc-900/60 transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  <img
-                    src={user.avatar}
-                    alt={user.name}
-                    className="w-10 h-10 rounded-full object-cover"
-                  />
-                  <div>
-                    <p className="font-semibold text-xs text-white">{user.name}</p>
-                    <p className="text-[11px] text-zinc-500">@{user.username}</p>
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => handleSendToUser(user)}
-                  disabled={isSent}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                    isSent
-                      ? 'bg-zinc-800 text-zinc-400 cursor-default flex items-center gap-1'
-                      : 'bg-gradient-to-r from-pink-500 to-purple-600 text-white hover:from-pink-600 hover:to-purple-700'
-                  }`}
+          {filteredUsers.length === 0 ? (
+            <div className="py-10 px-4 text-center space-y-1">
+              <p className="text-xs font-semibold text-zinc-300">No other accounts found</p>
+              <p className="text-[11px] text-zinc-500">
+                Use Copy Movixa Link below to share.
+              </p>
+            </div>
+          ) : (
+            filteredUsers.map((user) => {
+              const isSent = sentUsers[user.id];
+              return (
+                <div
+                  key={user.id}
+                  className="flex items-center justify-between p-2 rounded-xl hover:bg-zinc-900/60 transition-colors"
                 >
-                  {isSent ? (
-                    <>
-                      <Check size={12} />
-                      <span>Sent</span>
-                    </>
-                  ) : (
-                    'Send'
-                  )}
-                </button>
-              </div>
-            );
-          })}
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={user.avatar}
+                      alt={user.name}
+                      className="w-10 h-10 rounded-full object-cover"
+                    />
+                    <div>
+                      <p className="font-semibold text-xs text-white">{user.name}</p>
+                      <p className="text-[11px] text-zinc-500">@{user.username}</p>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => handleSendToUser(user)}
+                    disabled={isSent}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                      isSent
+                        ? 'bg-zinc-800 text-zinc-400 cursor-default flex items-center gap-1'
+                        : 'bg-gradient-to-r from-pink-500 to-purple-600 text-white hover:from-pink-600 hover:to-purple-700'
+                    }`}
+                  >
+                    {isSent ? (
+                      <>
+                        <Check size={12} />
+                        <span>Sent</span>
+                      </>
+                    ) : (
+                      'Send'
+                    )}
+                  </button>
+                </div>
+              );
+            })
+          )}
         </div>
 
         {/* FOOTER: COPY LINK */}

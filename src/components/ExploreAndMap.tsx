@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { APIProvider, Map, AdvancedMarker, Pin } from '@vis.gl/react-google-maps';
 import { Post, Reel, TodayVibeStory, LocationTag } from '../types';
-import { exploreCategories, exploreGridItems, popularLocations } from '../data/mockData';
+import { exploreCategories, popularLocations } from '../data/mockData';
+import { useBackHandler } from '../utils/backNavigation';
 
 interface ExploreAndMapProps {
   posts: Post[];
@@ -57,6 +58,9 @@ export const ExploreAndMap: React.FC<ExploreAndMapProps> = ({
 
   const [mapCenter, setMapCenter] = useState(defaultCenter);
   const [mapZoom, setMapZoom] = useState(initialLocation ? 12 : 5);
+
+  useBackHandler(selectedPlaceItem !== null, () => setSelectedPlaceItem(null), 30);
+  useBackHandler(viewMode === 'map', () => setViewMode('grid'), 10);
 
   // Collect all geo-tagged items
   const mapItems: Array<{
@@ -118,8 +122,36 @@ export const ExploreAndMap: React.FC<ExploreAndMapProps> = ({
     }
   });
 
+  // Build grid items strictly from real posts and reels (no mock creators)
+  const realGridItems = [
+    ...posts.map((p) => ({
+      id: p.id,
+      type: 'post' as const,
+      mediaUrl: p.images[0],
+      location: p.location || { name: 'Movixa', lat: 23.7925, lng: 90.4078 },
+      creator: p.username,
+      title: p.caption,
+      likes: p.likesCount,
+      comments: p.commentsCount,
+      rawPost: p,
+      rawReel: undefined as Reel | undefined,
+    })),
+    ...reels.map((r) => ({
+      id: r.id,
+      type: 'reel' as const,
+      mediaUrl: r.posterUrl,
+      location: r.location || { name: 'Movixa', lat: 23.7925, lng: 90.4078 },
+      creator: r.username,
+      title: r.caption,
+      likes: r.likesCount,
+      comments: r.commentsCount,
+      rawPost: undefined as Post | undefined,
+      rawReel: r,
+    })),
+  ];
+
   // Filter items by search query
-  const filteredGridItems = exploreGridItems.filter((item) => {
+  const filteredGridItems = realGridItems.filter((item) => {
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     return (
@@ -215,78 +247,75 @@ export const ExploreAndMap: React.FC<ExploreAndMapProps> = ({
       {viewMode === 'grid' ? (
         /* EXPLORE GRID VIEW */
         <div className="max-w-4xl mx-auto px-2 pt-3">
-          <div className="grid grid-cols-3 gap-1 md:gap-2 auto-rows-[130px] md:auto-rows-[220px]">
-            {filteredGridItems.map((item, idx) => {
-              const isLarge = idx % 7 === 1; // Instagram 2x2 highlight pattern
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => {
-                    // Find matching reel or post
-                    const matchingReel = reels.find((r) => r.posterUrl === item.mediaUrl);
-                    if (matchingReel) onOpenReel(matchingReel);
-                    else {
-                      const matchingPost = posts.find((p) => p.images.includes(item.mediaUrl));
-                      if (matchingPost) onOpenPost(matchingPost);
-                    }
-                  }}
-                  className={`group relative overflow-hidden bg-zinc-900 cursor-pointer rounded-sm ${
-                    isLarge ? 'col-span-2 row-span-2' : 'col-span-1 row-span-1'
-                  }`}
-                >
-                  <img
-                    src={item.mediaUrl}
-                    alt={item.title}
-                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                  />
+          {filteredGridItems.length === 0 ? (
+            <div className="py-20 px-6 text-center space-y-2">
+              <div className="w-12 h-12 mx-auto rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400">
+                <Search size={20} />
+              </div>
+              <p className="text-sm font-semibold text-white">Nothing to explore yet</p>
+              <p className="text-xs text-zinc-500 max-w-xs mx-auto leading-relaxed">
+                {searchQuery.trim()
+                  ? 'No posts or Reels match your search.'
+                  : 'Real posts and Reels shared on Movixa will appear here.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-1 md:gap-2 auto-rows-[130px] md:auto-rows-[220px]">
+              {filteredGridItems.map((item, idx) => {
+                const isLarge = idx % 7 === 1;
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => {
+                      if (item.rawReel) onOpenReel(item.rawReel);
+                      else if (item.rawPost) onOpenPost(item.rawPost);
+                    }}
+                    className={`group relative overflow-hidden bg-zinc-900 cursor-pointer rounded-sm ${
+                      isLarge ? 'col-span-2 row-span-2' : 'col-span-1 row-span-1'
+                    }`}
+                  >
+                    <img
+                      src={item.mediaUrl}
+                      alt={item.title}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    />
 
-                  {/* Top-Right Badge: Reel or Map Pin */}
-                  <div className="absolute top-2 right-2 text-white drop-shadow-md z-10">
-                    {item.type === 'reel' ? (
-                      <div className="flex items-center gap-1 bg-black/50 backdrop-blur-sm px-1.5 py-0.5 rounded text-[11px]">
-                        <Play size={11} className="fill-white" />
-                        <span>Reel</span>
-                      </div>
-                    ) : (
-                      <div className="bg-black/50 backdrop-blur-sm p-1 rounded-full text-pink-400">
-                        <MapPin size={12} />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Location badge on bottom */}
-                  <div className="absolute bottom-1.5 left-2 z-10 max-w-[85%] truncate text-[10px] text-zinc-300 drop-shadow flex items-center gap-1">
-                    <MapPin size={10} className="text-pink-400 shrink-0" />
-                    <span className="truncate">{item.location.name}</span>
-                  </div>
-
-                  {/* Dark hover overlay with real likes & comments */}
-                  {(() => {
-                    const matchReel = reels.find((r) => r.posterUrl === item.mediaUrl);
-                    const matchPost = posts.find((p) => p.images.includes(item.mediaUrl));
-                    const realLikes = matchReel ? matchReel.likesCount : matchPost ? matchPost.likesCount : 0;
-                    const realComments = matchReel
-                      ? matchReel.commentsCount
-                      : matchPost
-                      ? matchPost.commentsCount
-                      : 0;
-                    return (
-                      <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-4 text-white font-semibold text-sm">
-                        <div className="flex items-center gap-1.5">
-                          <Heart size={18} className="fill-white" />
-                          <span>{realLikes.toLocaleString()}</span>
+                    {/* Top-Right Badge: Reel or Map Pin */}
+                    <div className="absolute top-2 right-2 text-white drop-shadow-md z-10">
+                      {item.type === 'reel' ? (
+                        <div className="flex items-center gap-1 bg-black/50 backdrop-blur-sm px-1.5 py-0.5 rounded text-[11px]">
+                          <Play size={11} className="fill-white" />
+                          <span>Reel</span>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <MessageCircle size={18} className="fill-white" />
-                          <span>{realComments.toLocaleString()}</span>
+                      ) : (
+                        <div className="bg-black/50 backdrop-blur-sm p-1 rounded-full text-pink-400">
+                          <MapPin size={12} />
                         </div>
+                      )}
+                    </div>
+
+                    {/* Location badge on bottom */}
+                    <div className="absolute bottom-1.5 left-2 z-10 max-w-[85%] truncate text-[10px] text-zinc-300 drop-shadow flex items-center gap-1">
+                      <MapPin size={10} className="text-pink-400 shrink-0" />
+                      <span className="truncate">{item.location.name}</span>
+                    </div>
+
+                    {/* Dark hover overlay with real likes & comments */}
+                    <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-4 text-white font-semibold text-sm">
+                      <div className="flex items-center gap-1.5">
+                        <Heart size={18} className="fill-white" />
+                        <span>{item.likes.toLocaleString()}</span>
                       </div>
-                    );
-                  })()}
-                </div>
-              );
-            })}
-          </div>
+                      <div className="flex items-center gap-1.5">
+                        <MessageCircle size={18} className="fill-white" />
+                        <span>{item.comments.toLocaleString()}</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       ) : (
         /* GOOGLE MAPS PLACE DISCOVERY VIEW */

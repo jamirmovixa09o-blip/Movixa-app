@@ -30,12 +30,21 @@ import {
   Minimize2,
   RotateCcw,
   Search,
+  Star,
+  ChevronRight,
 } from 'lucide-react';
 import { TodayVibeStory, User } from '../types';
 import {
   StoryMusicPickerModal,
   StoryMusicTrack,
 } from './StoryMusicPickerModal';
+import {
+  ComposerCameraView,
+  ComposerMode,
+  CapturedMedia,
+} from './ComposerCameraView';
+import { useBackHandler } from '../utils/backNavigation';
+import { audioFocusManager } from '../utils/audioFocusManager';
 import confetti from 'canvas-confetti';
 
 interface StoryCreationFlowProps {
@@ -43,6 +52,7 @@ interface StoryCreationFlowProps {
   users: User[];
   onClose: () => void;
   onPublishStory: (story: TodayVibeStory) => void;
+  onSwitchMode?: (mode: ComposerMode) => void;
 }
 
 interface GalleryItem {
@@ -229,8 +239,9 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
   users,
   onClose,
   onPublishStory,
+  onSwitchMode,
 }) => {
-  const [step, setStep] = useState<'gallery' | 'editor'>('gallery');
+  const [step, setStep] = useState<'gallery' | 'editor' | 'camera'>('gallery');
 
   // Gallery states
   const [gallery, setGallery] = useState<GalleryItem[]>(DEFAULT_GALLERY);
@@ -306,14 +317,33 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
     setTimeout(() => setToast(null), 2200);
   };
 
+  // Back stack: sheets/dropdown/tool panel -> editor returns to gallery -> App closes flow
+  useBackHandler(showTemplatesSheet, () => setShowTemplatesSheet(false), 30);
+  useBackHandler(showSettingsSheet, () => setShowSettingsSheet(false), 30);
+  useBackHandler(showAlbumDropdown, () => setShowAlbumDropdown(false), 30);
+  useBackHandler(activeTool !== null, () => setActiveTool(null), 30);
+  useBackHandler(step === 'editor' || step === 'camera', () => {
+    if (editorAudioRef.current) {
+      editorAudioRef.current.pause();
+    }
+    setStep('gallery');
+  }, 25);
+
   // Sync real audio playback in Editor when a track is selected
   useEffect(() => {
-    if (step !== 'editor' || !selectedMusic || isAudioMuted || activeTool === 'music') {
+    const stopEditorAudio = () => {
       if (editorAudioRef.current) {
         editorAudioRef.current.pause();
       }
+    };
+
+    if (step !== 'editor' || !selectedMusic || isAudioMuted || activeTool === 'music') {
+      stopEditorAudio();
+      audioFocusManager.releaseFocus('story_creator_audio');
       return;
     }
+
+    audioFocusManager.requestFocus('story', 'story_creator_audio', stopEditorAudio);
 
     if (!editorAudioRef.current) {
       editorAudioRef.current = new Audio();
@@ -327,12 +357,16 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
     editorAudioRef.current.play().catch(() => {});
 
     return () => {
-      editorAudioRef.current?.pause();
+      stopEditorAudio();
     };
   }, [step, selectedMusic, isAudioMuted, activeTool]);
 
   useEffect(() => {
+    const unregister = audioFocusManager.register('story', 'story_creator_audio', () => {
+      editorAudioRef.current?.pause();
+    });
     return () => {
+      unregister();
       if (editorAudioRef.current) {
         editorAudioRef.current.pause();
         editorAudioRef.current.src = '';
@@ -564,7 +598,7 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
     showToast('Edits cleared');
   };
 
-  const handlePublishStory = () => {
+  const handlePublishStory = (audience: 'everyone' | 'close_friends' = 'everyone') => {
     const newStory: TodayVibeStory = {
       id: `story_${Date.now()}`,
       userId: currentUser.id,
@@ -577,7 +611,12 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
         'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1080&q=85',
       mediaType: activeMediaType,
       statusText: caption.trim() || undefined,
-      statusMood: selectedMusic ? `🎵 ${selectedMusic.title}` : 'Story',
+      statusMood:
+        audience === 'close_friends'
+          ? 'Close friends'
+          : selectedMusic
+          ? `🎵 ${selectedMusic.title}`
+          : 'Story',
       musicTrackId: selectedMusic?.trackId,
       musicTrack: selectedMusic
         ? `${selectedMusic.title} • ${selectedMusic.artist}`
@@ -597,6 +636,7 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
       viewed: false,
       likesCount: 0,
       isLiked: false,
+      audience,
     };
 
     if (editorAudioRef.current) {
@@ -712,9 +752,38 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
 
   const visibleTools = toolbarExpanded ? toolbarItems : toolbarItems.slice(0, 6);
 
+  const handleCameraCapture = (media: CapturedMedia) => {
+    const item: GalleryItem = {
+      id: `cam_${Date.now()}`,
+      url: media.url,
+      type: media.type,
+      duration: media.duration,
+      label: media.type === 'video' ? 'Captured video' : 'Captured photo',
+    };
+    setGallery((prev) => [item, ...prev]);
+    openEditorWithMedia(item);
+  };
+
+  if (step === 'camera') {
+    return (
+      <ComposerCameraView
+        mode="story"
+        onModeChange={(m) => {
+          if (m === 'story') setStep('camera');
+          else if (m === 'instant') setStep('camera');
+          else if (onSwitchMode) onSwitchMode(m);
+        }}
+        galleryPreviewUrl={gallery[0]?.url}
+        onOpenGallery={() => setStep('gallery')}
+        onCapture={handleCameraCapture}
+        onClose={onClose}
+      />
+    );
+  }
+
   return (
-    <div className="fixed inset-0 z-50 bg-black flex items-center justify-center">
-      <div className="w-full h-full md:w-[415px] md:h-[860px] md:rounded-[38px] md:border md:border-zinc-800 bg-black flex flex-col overflow-hidden relative shadow-2xl">
+    <div className="fixed inset-0 z-50 h-[100dvh] w-full bg-black flex flex-col overflow-hidden">
+      <div className="w-full h-full bg-black flex flex-col overflow-hidden relative">
         {/* Hidden real file input for Camera / Gallery device upload */}
         <input
           ref={fileInputRef}
@@ -865,7 +934,7 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
                 {/* Camera Tile */}
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => setStep('camera')}
                   className="aspect-[3/4] bg-zinc-900 hover:bg-zinc-800 flex flex-col items-center justify-center gap-2 text-white transition-colors"
                 >
                   <div className="w-11 h-11 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center">
@@ -934,7 +1003,7 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
 
             {/* Floating Collage Continue Button */}
             {isSelectMode && selectedIds.length >= 2 && (
-              <div className="absolute bottom-5 left-4 right-4 z-20">
+              <div className="absolute bottom-14 left-4 right-4 z-20">
                 <button
                   type="button"
                   onClick={handleStartCollage}
@@ -945,6 +1014,31 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
               </div>
             )}
 
+            {/* Bottom Mode Switcher */}
+            <div className="bg-black border-t border-zinc-900 px-4 pt-2.5 pb-[max(env(safe-area-inset-bottom),12px)] flex items-center justify-center gap-6 shrink-0">
+              {(['post', 'story', 'instant', 'reel'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    if (m === 'story') return;
+                    if (m === 'instant') {
+                      setStep('camera');
+                      return;
+                    }
+                    if (onSwitchMode) onSwitchMode(m);
+                  }}
+                  className={`text-[12px] tracking-[0.08em] uppercase transition-colors ${
+                    m === 'story'
+                      ? 'text-white font-bold'
+                      : 'text-zinc-500 font-medium hover:text-zinc-300'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+
             {/* Templates Sheet */}
             {showTemplatesSheet && (
               <div
@@ -952,7 +1046,7 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
                 onClick={() => setShowTemplatesSheet(false)}
               >
                 <div
-                  className="w-full max-w-[415px] bg-zinc-950 border-t border-zinc-800 rounded-t-3xl p-4 space-y-3"
+                  className="w-full bg-zinc-950 border-t border-zinc-800 rounded-t-3xl p-4 space-y-3"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-center justify-between">
@@ -994,7 +1088,7 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
                 onClick={() => setShowSettingsSheet(false)}
               >
                 <div
-                  className="w-full max-w-[415px] bg-zinc-950 border-t border-zinc-800 rounded-t-3xl p-5 space-y-4"
+                  className="w-full bg-zinc-950 border-t border-zinc-800 rounded-t-3xl p-5 space-y-4"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-center justify-between border-b border-zinc-900 pb-2">
@@ -1737,19 +1831,39 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
               />
             </div>
 
-            {/* STRICTLY CLEAN BOTTOM ACTION BAR: ONLY "My Story" BUTTON */}
-            <div className="px-3 pt-1.5 pb-4 bg-black shrink-0 flex items-center justify-center">
+            {/* INSTAGRAM-STYLE BOTTOM ACTION BAR: Your story | Close friends | Share */}
+            <div className="px-3 pt-1.5 pb-[max(env(safe-area-inset-bottom),14px)] bg-black shrink-0 flex items-center gap-2">
               <button
                 type="button"
-                onClick={handlePublishStory}
-                className="w-full py-2.5 px-4 bg-white hover:bg-zinc-100 text-black rounded-full font-bold text-sm flex items-center justify-center gap-2.5 shadow-lg active:scale-98 transition-all"
+                onClick={() => handlePublishStory('everyone')}
+                className="flex-1 py-2.5 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-white rounded-full font-semibold text-xs flex items-center justify-center gap-2 active:scale-98 transition-all"
               >
                 <img
                   src={currentUser.avatar}
                   alt={currentUser.name}
-                  className="w-6 h-6 rounded-full object-cover ring-1 ring-black/20"
+                  className="w-5 h-5 rounded-full object-cover ring-1 ring-white/30"
                 />
-                <span>My Story</span>
+                <span>Your story</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handlePublishStory('close_friends')}
+                className="flex-1 py-2.5 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-white rounded-full font-semibold text-xs flex items-center justify-center gap-2 active:scale-98 transition-all"
+              >
+                <span className="w-5 h-5 rounded-full bg-emerald-500 flex items-center justify-center">
+                  <Star size={11} className="fill-white text-white" />
+                </span>
+                <span>Close friends</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handlePublishStory('everyone')}
+                aria-label="Share story"
+                className="w-10 h-10 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center shrink-0 shadow-lg active:scale-95 transition-transform"
+              >
+                <ChevronRight size={20} />
               </button>
             </div>
           </div>

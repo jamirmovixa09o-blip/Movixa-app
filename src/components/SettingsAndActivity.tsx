@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useBackHandler } from '../utils/backNavigation';
 import {
   Activity,
   Archive,
@@ -383,6 +384,8 @@ export const SettingsAndActivity: React.FC<SettingsAndActivityProps> = ({
   const [pwNotice, setPwNotice] = useState('');
   const [helpQuery, setHelpQuery] = useState('');
   const [selectedFaqId, setSelectedFaqId] = useState<string>(FAQ_TOPICS[0].id);
+
+  useBackHandler(activeDetail !== null, () => setActiveDetail(null), 30);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -814,43 +817,49 @@ export const SettingsAndActivity: React.FC<SettingsAndActivityProps> = ({
     <div className="space-y-3">
       <p className="text-xs text-zinc-400 leading-relaxed">{description}</p>
       <div className="space-y-2">
-        {allUsers.map((u) => {
-          const isSelected = settings[key].includes(u.id);
-          return (
-            <div
-              key={u.id}
-              className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-zinc-900/80 border border-zinc-800/80"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <img
-                  src={u.avatar}
-                  alt={u.username}
-                  className="w-10 h-10 rounded-full object-cover border border-zinc-700 shrink-0"
-                />
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-white truncate">{u.username}</p>
-                  <p className="text-[11px] text-zinc-400 truncate">{u.name}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  toggleIdInList(
-                    key,
-                    u.id,
-                    `Updated @${u.username}`,
-                    `Removed @${u.username}`
-                  )
-                }
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors shrink-0 ${
-                  isSelected ? activeColor : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
-                }`}
+        {allUsers.length === 0 ? (
+          <div className="p-6 text-center rounded-xl bg-zinc-900/50 border border-zinc-800/80 text-xs text-zinc-400">
+            No other accounts available yet.
+          </div>
+        ) : (
+          allUsers.map((u) => {
+            const isSelected = settings[key].includes(u.id);
+            return (
+              <div
+                key={u.id}
+                className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-zinc-900/80 border border-zinc-800/80"
               >
-                {isSelected ? activeLabel : inactiveLabel}
-              </button>
-            </div>
-          );
-        })}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={u.avatar}
+                    alt={u.username}
+                    className="w-10 h-10 rounded-full object-cover border border-zinc-700 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-white truncate">{u.username}</p>
+                    <p className="text-[11px] text-zinc-400 truncate">{u.name}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    toggleIdInList(
+                      key,
+                      u.id,
+                      `Updated @${u.username}`,
+                      `Removed @${u.username}`
+                    )
+                  }
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors shrink-0 ${
+                    isSelected ? activeColor : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+                  }`}
+                >
+                  {isSelected ? activeLabel : inactiveLabel}
+                </button>
+              </div>
+            );
+          })
+        )}
       </div>
     </div>
   );
