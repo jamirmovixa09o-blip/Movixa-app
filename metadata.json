@@ -1,0 +1,6 @@
+{
+  "name": "Movixa",
+  "description": "Complete Instagram replica featuring Reels, Direct Messages, Today Vibe ✨ stories, Explore with interactive Google Maps place discovery, and Status updates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

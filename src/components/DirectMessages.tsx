@@ -1,0 +1,940 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Search,
+  Edit,
+  Phone,
+  Video,
+  Info,
+  Image as ImageIcon,
+  Heart,
+  Mic,
+  Send,
+  Smile,
+  ChevronLeft,
+  Sparkles,
+  CheckCheck,
+  PhoneOff,
+  MicOff,
+  Volume2,
+  VolumeX,
+  VideoOff,
+  RefreshCw,
+} from 'lucide-react';
+import { Conversation, User, DirectMessage } from '../types';
+import confetti from 'canvas-confetti';
+
+interface DirectMessagesProps {
+  currentUser: User;
+  conversations: Conversation[];
+  users: User[];
+  activeConvId?: string;
+  onSendMessage: (conversationId: string, text: string, mediaUrl?: string) => void;
+  onReactMessage: (conversationId: string, messageId: string, emoji: string) => void;
+  onUpdateUserStatusNote?: (note: string) => void;
+}
+
+export const DirectMessages: React.FC<DirectMessagesProps> = ({
+  currentUser,
+  conversations,
+  users,
+  activeConvId,
+  onSendMessage,
+  onReactMessage,
+  onUpdateUserStatusNote,
+}) => {
+  const [selectedConvId, setSelectedConvId] = useState<string>(
+    activeConvId || conversations[0]?.id || ''
+  );
+  const [inputText, setInputText] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showNoteEditor, setShowNoteEditor] = useState(false);
+  const [newNoteText, setNewNoteText] = useState(currentUser.todayVibeStatus || '');
+
+  // VOICE & VIDEO CALL STATE
+  const [callType, setCallType] = useState<'voice' | 'video' | null>(null);
+  const [callStatus, setCallStatus] = useState<'calling' | 'connected' | 'ended'>('calling');
+  const [callSeconds, setCallSeconds] = useState(0);
+  const [isMuted, setIsMuted] = useState(false);
+  const [isSpeakerOn, setIsSpeakerOn] = useState(true);
+  const [isVideoCamOn, setIsVideoCamOn] = useState(true);
+  const [isFrontCamera, setIsFrontCamera] = useState(true);
+  const [floatingReactions, setFloatingReactions] = useState<{ id: number; emoji: string; left: number }[]>([]);
+
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+
+  const activeConversation = conversations.find((c) => c.id === selectedConvId);
+
+  const filteredConversations = conversations.filter((c) => {
+    if (!searchQuery.trim()) return true;
+    return (
+      c.participant.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      c.participant.username.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      c.lastMessage.toLowerCase().includes(searchQuery.toLowerCase())
+    );
+  });
+
+  const handleSend = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inputText.trim() || !selectedConvId) return;
+    onSendMessage(selectedConvId, inputText.trim());
+    setInputText('');
+  };
+
+  const quickPhotoIndexRef = useRef(0);
+  const sendQuickPhoto = () => {
+    if (!selectedConvId) return;
+    const samplePhotos = [
+      'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=600&q=80',
+      'https://images.unsplash.com/photo-1518495973542-4542c06a5843?auto=format&fit=crop&w=600&q=80',
+      'https://images.unsplash.com/photo-1501339847302-ac426a4a7cbb?auto=format&fit=crop&w=600&q=80',
+    ];
+    const picked = samplePhotos[quickPhotoIndexRef.current % samplePhotos.length];
+    quickPhotoIndexRef.current += 1;
+    onSendMessage(selectedConvId, 'Sent a photo 📸', picked);
+  };
+
+  const sendHeartReact = () => {
+    if (!selectedConvId) return;
+    onSendMessage(selectedConvId, '❤️');
+    try {
+      confetti({
+        particleCount: 20,
+        spread: 40,
+        origin: { y: 0.8 },
+        colors: ['#ff2d55', '#ff375f'],
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveNote = () => {
+    if (onUpdateUserStatusNote && newNoteText.trim()) {
+      onUpdateUserStatusNote(newNoteText.trim());
+    }
+    setShowNoteEditor(false);
+  };
+
+  // Telephone Ring Tone Generator using Web Audio API
+  const playTelephoneTone = () => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return () => {};
+      const ctx = new AudioCtx();
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const gain = ctx.createGain();
+
+      osc1.frequency.value = 440;
+      osc2.frequency.value = 480;
+      gain.gain.setValueAtTime(0.04, ctx.currentTime);
+      gain.gain.setValueAtTime(0, ctx.currentTime + 1.0);
+      gain.gain.setValueAtTime(0.04, ctx.currentTime + 1.5);
+      gain.gain.setValueAtTime(0, ctx.currentTime + 2.5);
+
+      osc1.connect(gain);
+      osc2.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc1.start();
+      osc2.start();
+
+      return () => {
+        try {
+          osc1.stop();
+          osc2.stop();
+          ctx.close();
+        } catch {
+          // ignore
+        }
+      };
+    } catch {
+      return () => {};
+    }
+  };
+
+  // Play ringtone only while explicitly calling (no fake auto-connect simulation)
+  useEffect(() => {
+    let ringStop: (() => void) | null = null;
+    if (callType && callStatus === 'calling') {
+      ringStop = playTelephoneTone();
+    }
+    return () => {
+      if (ringStop) ringStop();
+    };
+  }, [callType, callStatus]);
+
+  // Handle active call duration timer
+  useEffect(() => {
+    let interval: any;
+    if (callType && callStatus === 'connected') {
+      interval = setInterval(() => {
+        setCallSeconds((s) => s + 1);
+      }, 1000);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [callType, callStatus]);
+
+  // Handle Local Webcam stream for Video Call
+  useEffect(() => {
+    if (callType === 'video' && isVideoCamOn) {
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        navigator.mediaDevices
+          .getUserMedia({ video: true, audio: false })
+          .then((stream) => {
+            localStreamRef.current = stream;
+            if (localVideoRef.current) {
+              localVideoRef.current.srcObject = stream;
+            }
+          })
+          .catch(() => {
+            // Gracefully handled - uses high-definition camera avatar preview
+          });
+      }
+    } else {
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        localStreamRef.current = null;
+      }
+    }
+
+    return () => {
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        localStreamRef.current = null;
+      }
+    };
+  }, [callType, isVideoCamOn]);
+
+  const startCall = (type: 'voice' | 'video') => {
+    if (!activeConversation) return;
+    setCallType(type);
+    setCallStatus('calling');
+    setCallSeconds(0);
+    setIsMuted(false);
+    setIsSpeakerOn(true);
+    setIsVideoCamOn(true);
+  };
+
+  const endCall = () => {
+    if (!callType || !activeConversation) return;
+    const formatDur = `${Math.floor(callSeconds / 60)
+      .toString()
+      .padStart(2, '0')}:${(callSeconds % 60).toString().padStart(2, '0')}`;
+
+    const callSummary =
+      callType === 'video'
+        ? `📹 Video call ended (${formatDur})`
+        : `📞 Voice call ended (${formatDur})`;
+
+    onSendMessage(activeConversation.id, callSummary);
+
+    setCallStatus('ended');
+    setTimeout(() => {
+      setCallType(null);
+      setCallSeconds(0);
+    }, 350);
+
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+  };
+
+  const reactionCounterRef = useRef(0);
+  const addFloatingEmoji = (emoji: string) => {
+    reactionCounterRef.current += 1;
+    const id = Date.now() + reactionCounterRef.current;
+    const left = 25 + ((reactionCounterRef.current * 17) % 50);
+    setFloatingReactions((prev) => [...prev, { id, emoji, left }]);
+    try {
+      confetti({
+        particleCount: 15,
+        spread: 40,
+        origin: { y: 0.7 },
+      });
+    } catch {
+      // ignore
+    }
+    setTimeout(() => {
+      setFloatingReactions((prev) => prev.filter((r) => r.id !== id));
+    }, 2200);
+  };
+
+  const formatTimer = (secs: number) => {
+    const m = Math.floor(secs / 60)
+      .toString()
+      .padStart(2, '0');
+    const s = (secs % 60).toString().padStart(2, '0');
+    return `${m}:${s}`;
+  };
+
+  return (
+    <div className="w-full h-full bg-black flex overflow-hidden select-none">
+      {/* LEFT INBOX / CONVERSATIONS COLUMN */}
+      <div
+        className={`w-full md:w-[350px] lg:w-[400px] border-r border-zinc-800 flex flex-col shrink-0 ${
+          selectedConvId ? 'hidden md:flex' : 'flex'
+        }`}
+      >
+        {/* TOP BAR: DESIGNED MOVIXA TYPING IN CENTER */}
+        <div className="p-3.5 border-b border-zinc-800 flex items-center justify-between relative">
+          <div className="w-8 flex items-center">
+            <Sparkles size={16} className="text-pink-400 animate-pulse" />
+          </div>
+
+          {/* Centered designed Movixa typing */}
+          <div className="flex items-center justify-center">
+            <span className="font-instagram text-3xl font-bold tracking-wide bg-gradient-to-r from-pink-400 via-rose-300 to-amber-200 bg-clip-text text-transparent drop-shadow-[0_0_15px_rgba(236,72,153,0.35)]">
+              Movixa
+            </span>
+          </div>
+
+          <button className="text-white hover:text-pink-400 p-1.5 rounded-full hover:bg-zinc-900 transition-colors">
+            <Edit size={20} />
+          </button>
+        </div>
+
+        {/* SEARCH BAR */}
+        <div className="p-3 border-b border-zinc-900">
+          <div className="relative">
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search messages..."
+              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-9 pr-3 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
+            />
+          </div>
+        </div>
+
+        {/* INSTAGRAM NOTES / TODAY VIBE BUBBLE ROW */}
+        <div className="p-3 border-b border-zinc-900 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-4 min-w-max">
+            {/* Current user note */}
+            <div
+              onClick={() => setShowNoteEditor(true)}
+              className="flex flex-col items-center gap-1 cursor-pointer group"
+            >
+              <div className="relative">
+                {/* Note Bubble */}
+                <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-zinc-800 text-[10px] text-zinc-200 px-2 py-0.5 rounded-full whitespace-nowrap border border-zinc-700 shadow-md max-w-[75px] truncate">
+                  {currentUser.todayVibeStatus ? currentUser.todayVibeStatus.slice(0, 10) + '...' : 'Note...'}
+                </div>
+                <img
+                  src={currentUser.avatar}
+                  alt={currentUser.name}
+                  className="w-13 h-13 rounded-full object-cover border-2 border-zinc-800 group-hover:border-pink-500 transition-colors"
+                />
+              </div>
+              <span className="text-[11px] text-zinc-400 mt-1">Your note</span>
+            </div>
+
+            {/* Friends' notes */}
+            {users.map((u) => (
+              <div
+                key={u.id}
+                onClick={() => {
+                  const match = conversations.find((c) => c.participant.id === u.id);
+                  if (match) setSelectedConvId(match.id);
+                }}
+                className="flex flex-col items-center gap-1 cursor-pointer group"
+              >
+                <div className="relative">
+                  {/* Floating Note Bubble */}
+                  <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-zinc-800 text-[10px] text-pink-300 font-medium px-2 py-0.5 rounded-full whitespace-nowrap border border-zinc-700 shadow-md max-w-[80px] truncate">
+                    {u.todayVibeStatus ? u.todayVibeStatus.slice(0, 11) + '...' : 'Vibing ✨'}
+                  </div>
+                  <img
+                    src={u.avatar}
+                    alt={u.name}
+                    className="w-13 h-13 rounded-full object-cover border-2 border-zinc-800 group-hover:border-purple-500 transition-colors"
+                  />
+                  <span className="absolute bottom-0 right-0 w-3 h-3 bg-green-500 border-2 border-black rounded-full" />
+                </div>
+                <span className="text-[11px] text-zinc-300 mt-1 max-w-[65px] truncate">
+                  {u.username}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* CONVERSATION LIST */}
+        <div className="flex-1 overflow-y-auto divide-y divide-zinc-950">
+          {filteredConversations.map((conv) => {
+            const isSelected = conv.id === selectedConvId;
+            return (
+              <div
+                key={conv.id}
+                onClick={() => setSelectedConvId(conv.id)}
+                className={`flex items-center gap-3 p-3.5 cursor-pointer transition-colors ${
+                  isSelected ? 'bg-zinc-900/90' : 'hover:bg-zinc-900/50'
+                }`}
+              >
+                <div className="relative">
+                  <img
+                    src={conv.participant.avatar}
+                    alt={conv.participant.name}
+                    className="w-12 h-12 rounded-full object-cover"
+                  />
+                  <span className="absolute bottom-0 right-0 w-3 h-3 bg-green-500 border-2 border-black rounded-full" />
+                </div>
+
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-sm text-white truncate">
+                      {conv.participant.name}
+                    </span>
+                    <span className="text-[11px] text-zinc-500 shrink-0">
+                      {conv.lastMessageTimestamp}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between mt-0.5">
+                    <p
+                      className={`text-xs truncate ${
+                        conv.unreadCount > 0 ? 'text-white font-semibold' : 'text-zinc-400'
+                      }`}
+                    >
+                      {conv.lastMessage}
+                    </p>
+                    {conv.unreadCount > 0 && (
+                      <span className="w-2 h-2 rounded-full bg-pink-500 shrink-0" />
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* RIGHT ACTIVE CHAT VIEW */}
+      <div
+        className={`flex-1 flex flex-col bg-zinc-950 ${
+          !selectedConvId ? 'hidden md:flex' : 'flex'
+        }`}
+      >
+        {activeConversation ? (
+          <>
+            {/* CHAT HEADER */}
+            <div className="p-3.5 border-b border-zinc-800 flex items-center justify-between bg-black/80 backdrop-blur-md">
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => setSelectedConvId('')}
+                  className="md:hidden text-zinc-400 hover:text-white p-1"
+                >
+                  <ChevronLeft size={22} />
+                </button>
+
+                <div className="relative">
+                  <img
+                    src={activeConversation.participant.avatar}
+                    alt={activeConversation.participant.name}
+                    className="w-10 h-10 rounded-full object-cover"
+                  />
+                  <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-green-500 border-2 border-black rounded-full" />
+                </div>
+
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-semibold text-sm text-white">
+                      {activeConversation.participant.name}
+                    </span>
+                    {activeConversation.participant.verified && (
+                      <span className="w-3 h-3 bg-blue-500 text-white rounded-full flex items-center justify-center text-[8px] font-bold">
+                        ✓
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-zinc-400">
+                    @{activeConversation.participant.username} • Active now
+                  </span>
+                </div>
+              </div>
+
+              {/* ACTION ICONS: CALL & VIDEO CALL */}
+              <div className="flex items-center gap-2 text-zinc-300">
+                <button
+                  onClick={() => startCall('voice')}
+                  className="hover:text-pink-400 p-2 rounded-full hover:bg-zinc-900 transition-all active:scale-90"
+                  title="Voice Call"
+                >
+                  <Phone size={20} />
+                </button>
+                <button
+                  onClick={() => startCall('video')}
+                  className="hover:text-pink-400 p-2 rounded-full hover:bg-zinc-900 transition-all active:scale-90"
+                  title="Video Call"
+                >
+                  <Video size={21} />
+                </button>
+                <button
+                  onClick={() => setShowNoteEditor(false)}
+                  className="hover:text-white p-2 rounded-full hover:bg-zinc-900 transition-colors"
+                  title={`Chat with ${activeConversation.participant.name}`}
+                >
+                  <Info size={19} />
+                </button>
+              </div>
+            </div>
+
+            {/* MESSAGES THREAD */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {/* Profile summary in chat */}
+              <div className="flex flex-col items-center justify-center py-6 text-center border-b border-zinc-900 mb-4">
+                <img
+                  src={activeConversation.participant.avatar}
+                  alt={activeConversation.participant.name}
+                  className="w-20 h-20 rounded-full object-cover border-2 border-pink-500/50 mb-2"
+                />
+                <h3 className="font-bold text-white text-base">
+                  {activeConversation.participant.name}
+                </h3>
+                <p className="text-xs text-zinc-400">
+                  @{activeConversation.participant.username} • Movixa
+                </p>
+                <p className="text-xs text-zinc-500 mt-1 max-w-xs">
+                  {activeConversation.participant.bio}
+                </p>
+              </div>
+
+              {/* Messages List */}
+              {activeConversation.messages.map((msg) => {
+                const isMe = msg.senderId === currentUser.id;
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
+                  >
+                    <div className="relative group max-w-[75%] md:max-w-[60%]">
+                      {msg.mediaUrl ? (
+                        <div className="rounded-2xl overflow-hidden border border-zinc-800 shadow-md">
+                          <img
+                            src={msg.mediaUrl}
+                            alt="Media attachment"
+                            className="max-h-64 object-cover"
+                          />
+                          {msg.text && (
+                            <p className="p-2.5 text-xs bg-zinc-900 text-white">{msg.text}</p>
+                          )}
+                        </div>
+                      ) : (
+                        <div
+                          className={`px-4 py-2.5 rounded-2xl text-sm leading-relaxed shadow-sm ${
+                            isMe
+                              ? 'bg-gradient-to-r from-pink-600 to-purple-600 text-white rounded-br-xs'
+                              : 'bg-zinc-900 text-zinc-100 rounded-bl-xs border border-zinc-800'
+                          }`}
+                        >
+                          <p>{msg.text}</p>
+                        </div>
+                      )}
+
+                      {/* Emoji reaction badge */}
+                      {msg.reaction && (
+                        <span className="absolute -bottom-2 -right-1 bg-zinc-900 border border-zinc-700 text-xs px-1.5 py-0.5 rounded-full shadow">
+                          {msg.reaction}
+                        </span>
+                      )}
+
+                      {/* Hover action to like message */}
+                      <button
+                        onClick={() =>
+                          onReactMessage(
+                            activeConversation.id,
+                            msg.id,
+                            msg.reaction === '❤️' ? '' : '❤️'
+                          )
+                        }
+                        className={`absolute top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity p-1 text-zinc-500 hover:text-red-500 ${
+                          isMe ? '-left-7' : '-right-7'
+                        }`}
+                        title="React with heart"
+                      >
+                        <Heart size={14} className="fill-current" />
+                      </button>
+                    </div>
+
+                    <span className="text-[10px] text-zinc-600 mt-1 px-1 flex items-center gap-1">
+                      <span>{msg.timestamp}</span>
+                      {isMe && <CheckCheck size={11} className="text-pink-400" />}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* MESSAGE INPUT BAR */}
+            <form onSubmit={handleSend} className="p-3 border-t border-zinc-800 bg-black">
+              <div className="flex items-center gap-2 bg-zinc-900 border border-zinc-700/80 rounded-full px-3 py-1.5">
+                <button
+                  type="button"
+                  onClick={sendQuickPhoto}
+                  className="text-zinc-400 hover:text-white p-1"
+                  title="Attach Photo"
+                >
+                  <ImageIcon size={20} />
+                </button>
+
+                <input
+                  type="text"
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  placeholder="Message..."
+                  className="flex-1 bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none"
+                />
+
+                {inputText.trim() ? (
+                  <button
+                    type="submit"
+                    className="text-pink-500 hover:text-pink-400 font-semibold text-xs px-2 py-1"
+                  >
+                    Send
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2 text-zinc-400">
+                    <button
+                      type="button"
+                      onClick={() => onSendMessage(activeConversation.id, '🎤 [Voice message 0:14]')}
+                      className="hover:text-white p-1"
+                      title="Send voice note"
+                    >
+                      <Mic size={19} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={sendHeartReact}
+                      className="hover:text-red-500 p-1"
+                      title="Send heart"
+                    >
+                      <Heart size={20} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </form>
+          </>
+        ) : (
+          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-zinc-500">
+            <div className="w-20 h-20 rounded-full border-2 border-dashed border-zinc-700 flex items-center justify-center mb-3 text-zinc-400">
+              <Send size={32} className="-rotate-12" />
+            </div>
+            <h3 className="font-bold text-lg text-white mb-1">Your Movixa Messages</h3>
+            <p className="text-xs text-zinc-400 max-w-xs">
+              Send private photos, Today Vibes ✨ and direct messages to your friends.
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* NOTE EDIT MODAL */}
+      {showNoteEditor && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-zinc-900 border border-zinc-700 rounded-2xl p-5 max-w-sm w-full space-y-4">
+            <div className="flex items-center gap-2 text-pink-400 font-semibold text-sm">
+              <Sparkles size={16} />
+              <span>Share a Vibe Note</span>
+            </div>
+
+            <p className="text-xs text-zinc-400">
+              Your note appears in your friends’ inbox for 24 hours.
+            </p>
+
+            <textarea
+              value={newNoteText}
+              onChange={(e) => setNewNoteText(e.target.value)}
+              placeholder="What’s on your mind? e.g. Listening to lo-fi beats 🎧"
+              rows={3}
+              maxLength={60}
+              className="w-full bg-black border border-zinc-700 rounded-xl p-3 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
+            />
+            <div className="flex justify-between items-center text-xs text-zinc-500">
+              <span>{60 - newNoteText.length} characters left</span>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowNoteEditor(false)}
+                className="px-3 py-1.5 text-xs text-zinc-400 hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveNote}
+                className="px-4 py-1.5 bg-gradient-to-r from-pink-500 to-purple-600 text-white font-semibold text-xs rounded-xl shadow"
+              >
+                Share Note ✨
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* VOICE CALL MODAL */}
+      {callType === 'voice' && activeConversation && (
+        <div className="fixed inset-0 z-50 bg-zinc-950 flex flex-col justify-between p-6 select-none animate-in fade-in duration-300">
+          {/* Top Bar */}
+          <div className="flex items-center justify-between text-zinc-400 pt-4">
+            <span className="text-xs bg-zinc-900 px-3 py-1 rounded-full border border-zinc-800 text-zinc-300">
+              End-to-End Encrypted 🔒
+            </span>
+            <span className="text-xs font-mono font-semibold text-pink-400">
+              {callStatus === 'connected' ? formatTimer(callSeconds) : 'Connecting...'}
+            </span>
+          </div>
+
+          {/* Center: Calling Avatar & Status */}
+          <div className="flex flex-col items-center gap-4 text-center my-auto">
+            <div className="relative">
+              <div className={`w-32 h-32 rounded-full p-1 bg-gradient-to-tr from-pink-500 via-purple-600 to-amber-400 shadow-2xl ${
+                callStatus === 'calling' ? 'animate-pulse' : 'ring-4 ring-pink-500/20'
+              }`}>
+                <img
+                  src={activeConversation.participant.avatar}
+                  alt={activeConversation.participant.name}
+                  className="w-full h-full object-cover rounded-full border-4 border-black"
+                />
+              </div>
+
+              {callStatus === 'calling' && (
+                <span className="absolute -inset-3 rounded-full border border-pink-500/40 animate-ping pointer-events-none" />
+              )}
+            </div>
+
+            <div>
+              <h2 className="text-2xl font-bold text-white tracking-tight">
+                {activeConversation.participant.name}
+              </h2>
+              <p className="text-sm text-zinc-400 mt-0.5">
+                @{activeConversation.participant.username}
+              </p>
+              <p className="text-xs font-semibold text-pink-400 mt-2">
+                {callStatus === 'calling' ? 'Calling...' : 'Movixa Audio Call'}
+              </p>
+            </div>
+
+            {/* Audio Waveform Simulator */}
+            {callStatus === 'connected' && (
+              <div className="flex items-center gap-1.5 h-8">
+                {[40, 75, 100, 60, 90, 45, 80, 65, 95, 50, 70].map((h, i) => (
+                  <div
+                    key={i}
+                    className="w-1 bg-gradient-to-t from-pink-500 to-purple-400 rounded-full animate-pulse"
+                    style={{
+                      height: `${h}%`,
+                      animationDelay: `${i * 0.1}s`,
+                      animationDuration: '0.8s',
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Action Controls */}
+          <div className="pb-8 space-y-4">
+            <div className="flex items-center justify-center gap-6">
+              {/* Mute */}
+              <button
+                onClick={() => setIsMuted(!isMuted)}
+                className={`w-14 h-14 rounded-full flex items-center justify-center transition-all ${
+                  isMuted ? 'bg-red-500 text-white' : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+                }`}
+                title="Mute"
+              >
+                {isMuted ? <MicOff size={24} /> : <Mic size={24} />}
+              </button>
+
+              {/* End Call */}
+              <button
+                onClick={endCall}
+                className="w-16 h-16 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-xl shadow-red-600/30 active:scale-95 transition-all"
+                title="End Call"
+              >
+                <PhoneOff size={28} />
+              </button>
+
+              {/* Speaker */}
+              <button
+                onClick={() => setIsSpeakerOn(!isSpeakerOn)}
+                className={`w-14 h-14 rounded-full flex items-center justify-center transition-all ${
+                  isSpeakerOn ? 'bg-zinc-700 text-white' : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800'
+                }`}
+                title="Speaker"
+              >
+                {isSpeakerOn ? <Volume2 size={24} /> : <VolumeX size={24} />}
+              </button>
+            </div>
+
+            <div className="flex justify-center">
+              <button
+                onClick={() => setCallType('video')}
+                className="flex items-center gap-2 text-xs font-semibold text-zinc-400 hover:text-white px-4 py-2 rounded-full bg-zinc-900 border border-zinc-800 transition-colors"
+              >
+                <Video size={16} className="text-pink-400" />
+                <span>Switch to Video Call</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* VIDEO CALL MODAL */}
+      {callType === 'video' && activeConversation && (
+        <div className="fixed inset-0 z-50 bg-black flex flex-col justify-between select-none overflow-hidden animate-in fade-in duration-300">
+          {/* Main Remote Video Stream (Full Background) */}
+          <div className="absolute inset-0 z-0">
+            <img
+              src={activeConversation.participant.avatar}
+              alt={activeConversation.participant.name}
+              className="w-full h-full object-cover filter brightness-75 scale-105"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-transparent to-black/85" />
+          </div>
+
+          {/* Floating Emoji Reactions Stream */}
+          <div className="absolute inset-0 pointer-events-none z-30 overflow-hidden">
+            {floatingReactions.map((r) => (
+              <span
+                key={r.id}
+                className="absolute text-4xl animate-in fade-in zoom-in slide-out-to-top-96 duration-1000"
+                style={{ left: `${r.left}%`, bottom: '20%' }}
+              >
+                {r.emoji}
+              </span>
+            ))}
+          </div>
+
+          {/* Top Bar Header */}
+          <div className="relative z-10 px-5 pt-8 pb-3 flex items-center justify-between text-white">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full border border-white/30 overflow-hidden">
+                <img
+                  src={activeConversation.participant.avatar}
+                  alt={activeConversation.participant.name}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-white drop-shadow">
+                  {activeConversation.participant.name}
+                </h3>
+                <span className="text-[11px] font-mono text-zinc-300 drop-shadow">
+                  {callStatus === 'connected' ? formatTimer(callSeconds) : 'Connecting video...'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 bg-green-500 rounded-full animate-pulse" />
+              <span className="text-xs bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-full border border-white/20 text-white font-medium">
+                HD Video
+              </span>
+            </div>
+          </div>
+
+          {/* PiP Selfie Camera Preview (Draggable / Fixed in corner) */}
+          <div className="relative z-10 self-end mr-4 mb-2">
+            <div className="w-28 h-40 bg-zinc-900 border-2 border-white/40 rounded-2xl overflow-hidden shadow-2xl relative">
+              {isVideoCamOn ? (
+                <>
+                  <video
+                    ref={localVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full h-full object-cover"
+                  />
+                  {/* Fallback avatar overlay if camera permissions not granted */}
+                  <img
+                    src={currentUser.avatar}
+                    alt={currentUser.name}
+                    className="w-full h-full object-cover absolute inset-0 -z-10"
+                  />
+                </>
+              ) : (
+                <div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 p-2 text-center">
+                  <img
+                    src={currentUser.avatar}
+                    alt={currentUser.name}
+                    className="w-12 h-12 rounded-full object-cover opacity-60 mb-1"
+                  />
+                  <span className="text-[10px] text-zinc-400">Camera Off</span>
+                </div>
+              )}
+
+              <span className="absolute bottom-1 left-2 text-[10px] font-semibold text-white/90 drop-shadow">
+                You
+              </span>
+            </div>
+          </div>
+
+          {/* Quick Reaction Bar */}
+          <div className="relative z-10 flex justify-center gap-3 py-2">
+            {['❤️', '😂', '🔥', '👏', '🎉'].map((emoji) => (
+              <button
+                key={emoji}
+                onClick={() => addFloatingEmoji(emoji)}
+                className="w-10 h-10 rounded-full bg-black/50 backdrop-blur-md border border-white/20 hover:scale-125 active:scale-95 transition-all text-xl flex items-center justify-center shadow"
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+
+          {/* Bottom Action Controls */}
+          <div className="relative z-10 pb-8 px-6">
+            <div className="flex items-center justify-around max-w-sm mx-auto bg-black/60 backdrop-blur-lg border border-white/10 rounded-3xl p-3 shadow-2xl">
+              {/* Flip Camera */}
+              <button
+                onClick={() => setIsFrontCamera(!isFrontCamera)}
+                className="p-3 text-white hover:text-pink-400 transition-colors"
+                title="Flip Camera"
+              >
+                <RefreshCw size={22} className={isFrontCamera ? '' : 'rotate-180 transition-transform'} />
+              </button>
+
+              {/* Camera Video Toggle */}
+              <button
+                onClick={() => setIsVideoCamOn(!isVideoCamOn)}
+                className={`p-3 rounded-full transition-colors ${
+                  isVideoCamOn ? 'text-white' : 'bg-red-500 text-white'
+                }`}
+                title="Toggle Video"
+              >
+                {isVideoCamOn ? <Video size={22} /> : <VideoOff size={22} />}
+              </button>
+
+              {/* Mic Mute Toggle */}
+              <button
+                onClick={() => setIsMuted(!isMuted)}
+                className={`p-3 rounded-full transition-colors ${
+                  isMuted ? 'bg-red-500 text-white' : 'text-white'
+                }`}
+                title="Mute Mic"
+              >
+                {isMuted ? <MicOff size={22} /> : <Mic size={22} />}
+              </button>
+
+              {/* End Call Button */}
+              <button
+                onClick={endCall}
+                className="p-3 bg-red-600 hover:bg-red-700 text-white rounded-full shadow-lg shadow-red-600/40 active:scale-90 transition-all"
+                title="End Call"
+              >
+                <PhoneOff size={24} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

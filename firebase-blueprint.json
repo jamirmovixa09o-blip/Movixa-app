@@ -1,0 +1,384 @@
+{
+  "entities": {
+    "MovixaAccount": {
+      "title": "Movixa Account",
+      "description": "Persistent Movixa user account record storing salted PBKDF2 password hash (never plaintext) and public profile fields without PII.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "description": "Unique lowercase username for sign-in and display.",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-z0-9._-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User's display name shown on their profile.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatar": {
+          "type": "string",
+          "format": "uri",
+          "description": "Profile avatar image URL.",
+          "maxLength": 500
+        },
+        "bio": {
+          "type": "string",
+          "description": "Profile bio text.",
+          "maxLength": 200
+        },
+        "salt": {
+          "type": "string",
+          "description": "Random per-account cryptographic salt (hex-encoded, 16 bytes).",
+          "minLength": 32,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$"
+        },
+        "passwordHash": {
+          "type": "string",
+          "description": "PBKDF2-SHA256 derived password hash (hex-encoded, 32 bytes). Plaintext passwords are never stored.",
+          "minLength": 64,
+          "maxLength": 128,
+          "pattern": "^[a-f0-9]+$"
+        },
+        "iterations": {
+          "type": "integer",
+          "description": "PBKDF2 iteration count used to derive passwordHash."
+        },
+        "followersCount": {
+          "type": "integer",
+          "description": "Derived follower count (always starts at 0)."
+        },
+        "followingCount": {
+          "type": "integer",
+          "description": "Derived following count (always starts at 0)."
+        },
+        "postsCount": {
+          "type": "integer",
+          "description": "Number of published posts (always starts at 0)."
+        },
+        "todayVibeStatus": {
+          "type": "string",
+          "description": "Current status note text.",
+          "maxLength": 120
+        },
+        "statusEmoji": {
+          "type": "string",
+          "description": "Emoji displayed next to status note.",
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account was created."
+        }
+      },
+      "required": [
+        "username",
+        "displayName",
+        "avatar",
+        "bio",
+        "salt",
+        "passwordHash",
+        "iterations",
+        "followersCount",
+        "followingCount",
+        "postsCount",
+        "todayVibeStatus",
+        "statusEmoji",
+        "createdAt"
+      ]
+    },
+    "FollowEdge": {
+      "title": "Follow Edge",
+      "description": "Unique directed follow edge keyed by followerId__followingId preventing duplicates and self-follows.",
+      "type": "object",
+      "properties": {
+        "followerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "followingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["followerId", "followingId", "createdAt"]
+    },
+    "UniqueView": {
+      "title": "Unique View",
+      "description": "Write-once unique impression keyed by itemId__viewerAccountId so each account counts at most once per reel/post.",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["reel", "post"]
+        },
+        "viewerAccountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["itemId", "itemType", "viewerAccountId", "createdAt"]
+    },
+    "ItemLike": {
+      "title": "Item Like",
+      "description": "Unique like edge keyed by itemId__userId supporting toggle add/remove without duplicates.",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["post", "reel", "story"]
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["itemId", "itemType", "userId", "ownerId", "createdAt"]
+    },
+    "ItemComment": {
+      "title": "Item Comment",
+      "description": "Real persisted comment on a post or reel. Supports deletion to keep counts exact.",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["post", "reel"]
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "authorUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "authorAvatar": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 500
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "itemId",
+        "itemType",
+        "authorId",
+        "authorUsername",
+        "authorAvatar",
+        "verified",
+        "text",
+        "ownerId",
+        "createdAt"
+      ]
+    },
+    "ItemShare": {
+      "title": "Item Share",
+      "description": "Persisted share log created only when a user completes a real share action.",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["post", "reel"]
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "channel": {
+          "type": "string",
+          "enum": ["dm", "copy_link"]
+        },
+        "recipientId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["itemId", "itemType", "senderId", "channel", "createdAt"]
+    },
+    "ActivityNotification": {
+      "title": "Activity Notification",
+      "description": "Real persisted Activity / Heart notification for likes, comments, and new followers.",
+      "type": "object",
+      "properties": {
+        "recipientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "actorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "actorUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "actorAvatar": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 500
+        },
+        "actorVerified": {
+          "type": "boolean"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["like", "comment", "follow"]
+        },
+        "itemId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "itemType": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "commentPreview": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "targetMediaUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "recipientId",
+        "actorId",
+        "actorUsername",
+        "actorName",
+        "actorAvatar",
+        "actorVerified",
+        "type",
+        "read",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/accounts/{usernameKey}": {
+      "schema": { "$ref": "#/entities/MovixaAccount" },
+      "description": "Unique username-keyed Movixa accounts with salted PBKDF2 password hashes (no plaintext passwords, no email/phone PII, no collection listing)."
+    },
+    "/follows/{pairId}": {
+      "schema": { "$ref": "#/entities/FollowEdge" },
+      "description": "Unique (followerId, followingId) follow relations preventing self-follows and duplicate counts."
+    },
+    "/views/{pairId}": {
+      "schema": { "$ref": "#/entities/UniqueView" },
+      "description": "Write-once unique (itemId, viewerAccountId) view log."
+    },
+    "/likes/{pairId}": {
+      "schema": { "$ref": "#/entities/ItemLike" },
+      "description": "Unique (itemId, userId) like toggles."
+    },
+    "/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/ItemComment" },
+      "description": "Real persisted comments on posts and reels."
+    },
+    "/shares/{shareId}": {
+      "schema": { "$ref": "#/entities/ItemShare" },
+      "description": "Real persisted share events triggered by explicit user action."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/ActivityNotification" },
+      "description": "Real persisted Activity / Heart notifications (likes, comments, follows)."
+    }
+  }
+}

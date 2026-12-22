@@ -1,0 +1,305 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidUsername(id) {
+      return id is string
+        && id.size() >= 3
+        && id.size() <= 30
+        && id.matches('^[a-z0-9._\\-]+$');
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 160
+        && id.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSafeUrl(url) {
+      return url is string
+        && url.size() <= 500
+        && (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidAccountCreate(usernameKey, data) {
+      return data.keys().hasAll([
+          'username',
+          'displayName',
+          'avatar',
+          'bio',
+          'salt',
+          'passwordHash',
+          'iterations',
+          'followersCount',
+          'followingCount',
+          'postsCount',
+          'todayVibeStatus',
+          'statusEmoji',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'username',
+          'displayName',
+          'avatar',
+          'bio',
+          'salt',
+          'passwordHash',
+          'iterations',
+          'followersCount',
+          'followingCount',
+          'postsCount',
+          'todayVibeStatus',
+          'statusEmoji',
+          'createdAt'
+        ])
+        && data.username == usernameKey
+        && isValidUsername(data.username)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 60
+        && isSafeUrl(data.avatar)
+        && data.bio is string
+        && data.bio.size() <= 200
+        && data.salt is string
+        && data.salt.size() >= 32
+        && data.salt.size() <= 64
+        && data.salt.matches('^[a-f0-9]+$')
+        && data.passwordHash is string
+        && data.passwordHash.size() >= 64
+        && data.passwordHash.size() <= 128
+        && data.passwordHash.matches('^[a-f0-9]+$')
+        && data.iterations is int
+        && data.iterations >= 100000
+        && data.iterations <= 600000
+        && data.followersCount is int
+        && data.followersCount == 0
+        && data.followingCount is int
+        && data.followingCount == 0
+        && data.postsCount is int
+        && data.postsCount == 0
+        && data.todayVibeStatus is string
+        && data.todayVibeStatus.size() <= 120
+        && data.statusEmoji is string
+        && data.statusEmoji.size() <= 16
+        && data.createdAt == request.time;
+    }
+
+    function isValidFollow(pairId, data) {
+      return data.keys().hasAll(['followerId', 'followingId', 'createdAt'])
+        && data.keys().hasOnly(['followerId', 'followingId', 'createdAt'])
+        && isValidId(data.followerId)
+        && isValidId(data.followingId)
+        && data.followerId != data.followingId
+        && pairId == data.followerId + '__' + data.followingId
+        && data.createdAt == request.time;
+    }
+
+    function isValidView(pairId, data) {
+      return data.keys().hasAll(['itemId', 'itemType', 'viewerAccountId', 'createdAt'])
+        && data.keys().hasOnly(['itemId', 'itemType', 'viewerAccountId', 'createdAt'])
+        && isValidId(data.itemId)
+        && isValidId(data.viewerAccountId)
+        && (data.itemType == 'reel' || data.itemType == 'post')
+        && pairId == data.itemId + '__' + data.viewerAccountId
+        && data.createdAt == request.time;
+    }
+
+    function isValidLike(pairId, data) {
+      return data.keys().hasAll(['itemId', 'itemType', 'userId', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['itemId', 'itemType', 'userId', 'ownerId', 'createdAt'])
+        && isValidId(data.itemId)
+        && isValidId(data.userId)
+        && isValidId(data.ownerId)
+        && (data.itemType == 'post' || data.itemType == 'reel' || data.itemType == 'story')
+        && pairId == data.itemId + '__' + data.userId
+        && data.createdAt == request.time;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll([
+          'itemId',
+          'itemType',
+          'authorId',
+          'authorUsername',
+          'authorAvatar',
+          'verified',
+          'text',
+          'ownerId',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'itemId',
+          'itemType',
+          'authorId',
+          'authorUsername',
+          'authorAvatar',
+          'verified',
+          'text',
+          'ownerId',
+          'createdAt'
+        ])
+        && isValidId(data.itemId)
+        && (data.itemType == 'post' || data.itemType == 'reel')
+        && isValidId(data.authorId)
+        && data.authorUsername is string
+        && data.authorUsername.size() >= 1
+        && data.authorUsername.size() <= 40
+        && isSafeUrl(data.authorAvatar)
+        && data.verified is bool
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 500
+        && isValidId(data.ownerId)
+        && data.createdAt == request.time;
+    }
+
+    function isValidShare(data) {
+      return data.keys().hasAll(['itemId', 'itemType', 'senderId', 'channel', 'createdAt'])
+        && data.keys().hasOnly(['itemId', 'itemType', 'senderId', 'channel', 'recipientId', 'createdAt'])
+        && isValidId(data.itemId)
+        && (data.itemType == 'post' || data.itemType == 'reel')
+        && isValidId(data.senderId)
+        && (data.channel == 'dm' || data.channel == 'copy_link')
+        && (!('recipientId' in data) || (data.recipientId is string && data.recipientId.size() <= 80))
+        && data.createdAt == request.time;
+    }
+
+    function isValidNotificationCore(data) {
+      return data.keys().hasAll([
+          'recipientId',
+          'actorId',
+          'actorUsername',
+          'actorName',
+          'actorAvatar',
+          'actorVerified',
+          'type',
+          'read',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'recipientId',
+          'actorId',
+          'actorUsername',
+          'actorName',
+          'actorAvatar',
+          'actorVerified',
+          'type',
+          'itemId',
+          'itemType',
+          'commentPreview',
+          'targetMediaUrl',
+          'read',
+          'createdAt'
+        ])
+        && isValidId(data.recipientId)
+        && isValidId(data.actorId)
+        && data.recipientId != data.actorId
+        && data.actorUsername is string
+        && data.actorUsername.size() >= 1
+        && data.actorUsername.size() <= 40
+        && data.actorName is string
+        && data.actorName.size() >= 1
+        && data.actorName.size() <= 60
+        && isSafeUrl(data.actorAvatar)
+        && data.actorVerified is bool
+        && (data.type == 'like' || data.type == 'comment' || data.type == 'follow')
+        && (!('itemId' in data) || (data.itemId is string && data.itemId.size() <= 80))
+        && (!('itemType' in data) || (data.itemType is string && data.itemType.size() <= 20))
+        && (!('commentPreview' in data) || (data.commentPreview is string && data.commentPreview.size() <= 200))
+        && (!('targetMediaUrl' in data) || isSafeUrl(data.targetMediaUrl))
+        && data.read is bool;
+    }
+
+    // Unique username-keyed Movixa accounts (no PII, no plaintext passwords, no list scraping)
+    match /accounts/{usernameKey} {
+      allow get: if isValidUsername(usernameKey);
+      allow list: if false;
+      allow create: if isValidUsername(usernameKey)
+        && isValidAccountCreate(usernameKey, incoming())
+        && !exists(/databases/$(database)/documents/accounts/$(usernameKey));
+      allow update, delete: if false;
+    }
+
+    // Unique (followerId, followingId) follow edges — self-follows forbidden
+    match /follows/{pairId} {
+      allow get: if isValidId(pairId);
+      allow list: if resource.data.followerId is string && resource.data.followingId is string;
+      allow create: if isValidId(pairId)
+        && isValidFollow(pairId, incoming())
+        && !exists(/databases/$(database)/documents/follows/$(pairId));
+      allow update: if false;
+      allow delete: if isValidId(pairId);
+    }
+
+    // Write-once unique (itemId, viewerAccountId) view log
+    match /views/{pairId} {
+      allow get: if isValidId(pairId);
+      allow list: if resource.data.itemId is string && resource.data.viewerAccountId is string;
+      allow create: if isValidId(pairId)
+        && isValidView(pairId, incoming())
+        && !exists(/databases/$(database)/documents/views/$(pairId));
+      allow update, delete: if false;
+    }
+
+    // Unique (itemId, userId) like toggles
+    match /likes/{pairId} {
+      allow get: if isValidId(pairId);
+      allow list: if resource.data.itemId is string && resource.data.userId is string;
+      allow create: if isValidId(pairId)
+        && isValidLike(pairId, incoming())
+        && !exists(/databases/$(database)/documents/likes/$(pairId));
+      allow update: if false;
+      allow delete: if isValidId(pairId);
+    }
+
+    // Real persisted comments
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId);
+      allow list: if resource.data.itemId is string && resource.data.authorId is string;
+      allow create: if isValidId(commentId) && isValidComment(incoming());
+      allow update: if false;
+      allow delete: if isValidId(commentId);
+    }
+
+    // Real persisted share events
+    match /shares/{shareId} {
+      allow get: if isValidId(shareId);
+      allow list: if resource.data.itemId is string && resource.data.senderId is string;
+      allow create: if isValidId(shareId) && isValidShare(incoming());
+      allow update, delete: if false;
+    }
+
+    // Real persisted Activity / Heart notifications (only read flag can update)
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId);
+      allow list: if resource.data.recipientId is string;
+      allow create: if isValidId(notifId)
+        && isValidNotificationCore(incoming())
+        && incoming().createdAt == request.time
+        && incoming().read == false;
+      allow update: if isValidId(notifId)
+        && isValidNotificationCore(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+        && incoming().recipientId == existing().recipientId
+        && incoming().actorId == existing().actorId
+        && incoming().type == existing().type
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(notifId);
+    }
+  }
+}
