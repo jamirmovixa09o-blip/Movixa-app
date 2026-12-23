@@ -13,16 +13,31 @@ import { ShareModal } from './components/ShareModal';
 import { NotificationsModal } from './components/NotificationsModal';
 import { EditProfileModal } from './components/EditProfileModal';
 import { UserProfileModal } from './components/UserProfileModal';
+import { ExplorePostViewerModal } from './components/ExplorePostViewerModal';
 import { SplashScreen } from './components/SplashScreen';
 import { LoginScreen } from './components/LoginScreen';
+import { OnboardingPermissionsModal } from './components/OnboardingPermissionsModal';
 import { ReelCreationStudio } from './components/ReelCreationStudio';
 import { StoryCreationFlow } from './components/StoryCreationFlow';
-import { LocationTag, Post, Reel, ReelDraft, TodayVibeStory, User, Conversation } from './types';
+import {
+  LocationTag,
+  Post,
+  Reel,
+  ReelDraft,
+  TodayVibeStory,
+  User,
+  UserNote,
+  Conversation,
+  DirectMessage,
+  UserPresenceState,
+} from './types';
 import {
   loadPersistedSession,
   savePersistedSession,
   clearPersistedSession,
+  upsertPublicProfile,
 } from './utils/movixaAuth';
+import { hasCompletedOnboardingPermissions } from './utils/movixaPermissions';
 import {
   deduplicateConversations,
   getCanonicalThreadId,
@@ -35,10 +50,29 @@ import {
 } from './utils/movixaMessages';
 import {
   exitAndroidApp,
+  pushNavHistory,
   registerBackNavigation,
   useBackHandler,
 } from './utils/backNavigation';
 import { audioFocusManager } from './utils/audioFocusManager';
+import { isStoryExpired } from './utils/postTimestamp';
+import {
+  deletePersistedNote,
+  isNoteExpired,
+  loadPersistedNote,
+  savePersistedNote,
+} from './utils/movixaNotes';
+import {
+  markConversationDelivered,
+  markThreadMessagesRead,
+  publishUserPresence,
+  reactToRealtimeMessage,
+  sendRealtimeMessage,
+  startPresenceHeartbeat,
+  subscribeAllPresence,
+  subscribeThreadMessages,
+  subscribeUserConversations,
+} from './utils/movixaRealtimeChat';
 import {
   EngagementSnapshot,
   subscribeEngagement,
@@ -94,12 +128,36 @@ export default function App() {
     const initial = loadPersistedSession()?.user;
     return initial ? loadPersistedUserContent(initial.id).reels : [];
   });
-  const [savedPostIds, setSavedPostIds] = useState<Set<string>>(() => new Set());
-  const [savedReelIds, setSavedReelIds] = useState<Set<string>>(() => new Set());
+  const [activeUserNote, setActiveUserNote] = useState<UserNote | null>(() => {
+    const initial = loadPersistedSession()?.user;
+    return initial ? loadPersistedNote(initial.id) : null;
+  });
+  const loadSavedIds = (userId: string | undefined, kind: 'posts' | 'reels'): Set<string> => {
+    if (!userId) return new Set();
+    try {
+      const raw = localStorage.getItem(`movixa_saved_v1_${userId}`);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw) as { posts?: string[]; reels?: string[] };
+      const arr = kind === 'posts' ? parsed.posts : parsed.reels;
+      return new Set(Array.isArray(arr) ? arr.filter((id) => typeof id === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  };
+  const [savedPostIds, setSavedPostIds] = useState<Set<string>>(() =>
+    loadSavedIds(loadPersistedSession()?.user?.id, 'posts')
+  );
+  const [savedReelIds, setSavedReelIds] = useState<Set<string>>(() =>
+    loadSavedIds(loadPersistedSession()?.user?.id, 'reels')
+  );
+  const [showOnboardingPermissions, setShowOnboardingPermissions] = useState<boolean>(false);
   const [conversations, setConversations] = useState<Conversation[]>(() => {
     const initial = loadPersistedSession()?.user;
     return initial ? loadPersistedConversations(initial.id) : [];
   });
+  const [presenceByUserId, setPresenceByUserId] = useState<Record<string, UserPresenceState>>({});
+  const [activeOpenConvId, setActiveOpenConvId] = useState<string>('');
+  const [chatSendError, setChatSendError] = useState<string | null>(null);
   const [engagement, setEngagement] = useState<EngagementSnapshot>(EMPTY_ENGAGEMENT);
 
   // Modals & Drawers
@@ -121,6 +179,8 @@ export default function App() {
   const [showNotificationsModal, setShowNotificationsModal] = useState(false);
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
   const [viewedUser, setViewedUser] = useState<User | null>(null);
+  const [exploreViewerPostId, setExploreViewerPostId] = useState<string | null>(null);
+  const [exploreViewerReelId, setExploreViewerReelId] = useState<string | null>(null);
 
   const handleSaveDraft = (draft: ReelDraft) => {
     setSavedDrafts((prev) => {
@@ -169,6 +229,21 @@ export default function App() {
     }
   }, [user]);
 
+  // Keep Firestore /publicProfiles directory updated so this account is searchable everywhere
+  useEffect(() => {
+    if (!user?.id || !user?.username) return;
+    void upsertPublicProfile(user);
+  }, [
+    user?.id,
+    user?.username,
+    user?.name,
+    user?.avatar,
+    user?.bio,
+    user?.todayVibeStatus,
+    user?.statusEmoji,
+    user?.verified,
+  ]);
+
   // Persist user-created real stories/posts/reels per account (never mock seeds)
   useEffect(() => {
     if (!user?.id) return;
@@ -179,63 +254,138 @@ export default function App() {
     });
   }, [user?.id, stories, basePosts, baseReels]);
 
+  // Automatically expire and delete stories & notes older than 24 hours
+  useEffect(() => {
+    const pruneExpired = () => {
+      const now = Date.now();
+      setStories((prev) => {
+        const next = prev.filter((s) => !isStoryExpired(s, now));
+        return next.length === prev.length ? prev : next;
+      });
+      setActiveUserNote((prev) => {
+        if (!prev) return null;
+        if (isNoteExpired(prev, now)) {
+          if (user?.id) deletePersistedNote(user.id);
+          setUser((u) => (u ? { ...u, todayVibeStatus: undefined, note: undefined } : u));
+          return null;
+        }
+        return prev;
+      });
+    };
+    pruneExpired();
+    const timer = window.setInterval(pruneExpired, 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') pruneExpired();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [user?.id]);
+
   // Persist deduplicated real conversations per account
   useEffect(() => {
     if (!user?.id) return;
     savePersistedConversations(user.id, conversations);
   }, [user?.id, conversations]);
 
-  // Tab navigation helper pushing history stack for Android step-by-step back
+  // Persist bookmarked posts & reels per account across reloads and restarts
+  useEffect(() => {
+    if (!user?.id) return;
+    try {
+      localStorage.setItem(
+        `movixa_saved_v1_${user.id}`,
+        JSON.stringify({
+          posts: Array.from(savedPostIds),
+          reels: Array.from(savedReelIds),
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [user?.id, savedPostIds, savedReelIds]);
+
+  // Live refs so native Android backButton & popstate register ONCE (zero race window)
+  const navStateRef = useRef({
+    appStage,
+    hasUser: Boolean(user),
+    currentTab,
+    tabHistory,
+  });
+  navStateRef.current = {
+    appStage,
+    hasUser: Boolean(user),
+    currentTab,
+    tabHistory,
+  };
+
+  // Tab navigation helper pushing both internal navStack and WebView history
   const navigateToTab = useCallback(
     (nextTab: AppTab) => {
       if (nextTab === currentTab) return;
       audioFocusManager.stopAll();
+      setSelectedMapLocation(null);
       setTabHistory((prev) => {
         const trimmed = prev[prev.length - 1] === currentTab ? prev : [...prev, currentTab];
-        return trimmed.slice(-20);
+        return trimmed.slice(-30);
       });
+      pushNavHistory(`tab:${nextTab}`);
       setCurrentTab(nextTab);
     },
     [currentTab]
   );
 
-  // Register top-level modal / overlay back handlers (LIFO)
-  useBackHandler(activeStoryIndex !== null, () => setActiveStoryIndex(null), 20);
+  // Register top-level modal / overlay back handlers with strict priority ordering (Step A)
+  useBackHandler(commentTargetId !== null, () => setCommentTargetId(null), 35);
+  useBackHandler(shareTarget !== null, () => setShareTarget(null), 35);
+  useBackHandler(showEditProfileModal, () => setShowEditProfileModal(false), 28);
+  useBackHandler(viewedUser !== null, () => setViewedUser(null), 26);
+  useBackHandler(showNotificationsModal, () => setShowNotificationsModal(false), 25);
+  useBackHandler(activeStoryIndex !== null, () => setActiveStoryIndex(null), 24);
+  useBackHandler(
+    exploreViewerReelId !== null,
+    () => {
+      audioFocusManager.stopAll();
+      setExploreViewerReelId(null);
+    },
+    22
+  );
   useBackHandler(showCreateModal, () => setShowCreateModal(false), 20);
   useBackHandler(showStoryCreator, () => setShowStoryCreator(false), 20);
   useBackHandler(showReelStudio, () => setShowReelStudio(false), 20);
-  useBackHandler(commentTargetId !== null, () => setCommentTargetId(null), 20);
-  useBackHandler(shareTarget !== null, () => setShareTarget(null), 20);
-  useBackHandler(showNotificationsModal, () => setShowNotificationsModal(false), 20);
-  useBackHandler(showEditProfileModal, () => setShowEditProfileModal(false), 20);
-  useBackHandler(viewedUser !== null, () => setViewedUser(null), 20);
 
-  // Global Android hardware/edge-swipe back listener
+  // Global Android hardware/edge-swipe back listener (mounted once for entire app lifecycle)
   useEffect(() => {
     const unsub = registerBackNavigation(() => {
-      if (appStage !== 'app' || !user) {
-        return;
+      const state = navStateRef.current;
+
+      // Do not exit prematurely during splash/login transitions
+      if (state.appStage !== 'app' || !state.hasUser) {
+        return true;
       }
 
-      if (tabHistory.length > 0) {
+      // Step B: Pop previous tab from navStack first
+      if (state.tabHistory.length > 0) {
         audioFocusManager.stopAll();
-        const prevTab = tabHistory[tabHistory.length - 1];
+        const prevTab = state.tabHistory[state.tabHistory.length - 1];
         setTabHistory((prev) => prev.slice(0, -1));
         setCurrentTab(prevTab);
-        return;
+        return true;
       }
 
-      if (currentTab !== 'home') {
+      // Step B fallback: Any non-Home tab returns directly to Home instead of exiting
+      if (state.currentTab !== 'home') {
         audioFocusManager.stopAll();
         setCurrentTab('home');
-        return;
+        return true;
       }
 
-      // Already on Home tab with an empty back stack: require double-back to exit
+      // Step C: Already on Home tab with no open overlays and empty navStack
       const now = Date.now();
       if (now - lastBackPressRef.current < 2000) {
         exitAndroidApp();
-        return;
+        return false;
       }
       lastBackPressRef.current = now;
       setExitToast(true);
@@ -245,6 +395,7 @@ export default function App() {
       exitToastTimerRef.current = window.setTimeout(() => {
         setExitToast(false);
       }, 2000);
+      return true;
     });
 
     return () => {
@@ -254,7 +405,7 @@ export default function App() {
         exitToastTimerRef.current = null;
       }
     };
-  }, [appStage, user, tabHistory, currentTab]);
+  }, []);
 
   // Subscribe to real Firestore engagement records (zero simulated timers or fake counters)
   useEffect(() => {
@@ -269,6 +420,101 @@ export default function App() {
       unsub();
     };
   }, [user?.id]);
+
+  // Real-time presence heartbeat & live presence listener (never fake green dots)
+  useEffect(() => {
+    if (!user?.id) {
+      setPresenceByUserId({});
+      return;
+    }
+    const stopHeartbeat = startPresenceHeartbeat(user.id);
+    const unsubPresence = subscribeAllPresence((map) => {
+      setPresenceByUserId(map);
+    });
+    return () => {
+      stopHeartbeat();
+      unsubPresence();
+    };
+  }, [user?.id]);
+
+  // Live ref for activeOpenConvId inside inbox snapshot listener
+  const activeOpenConvIdRef = useRef<string>('');
+  activeOpenConvIdRef.current = activeOpenConvId;
+
+  // Real-time Firestore inbox listener (pushes incoming messages & unread counts instantly)
+  useEffect(() => {
+    if (!user?.id) return;
+    const unsub = subscribeUserConversations(user.id, (remoteConvs) => {
+      setConversations((prev) => {
+        const prevById = new Map<string, Conversation>();
+        prev.forEach((c) => prevById.set(c.id, c));
+
+        const mergedRemote = remoteConvs.map((rc) => {
+          const local = prevById.get(rc.id);
+          // Mark latest incoming message as delivered when inbox receives it while unopened
+          if (rc.id !== activeOpenConvIdRef.current) {
+            void markConversationDelivered(rc, user.id);
+          }
+          return {
+            ...rc,
+            messages: local?.messages || [],
+          };
+        });
+
+        // Keep any newly started local thread not yet committed to backend (e.g., empty draft or failed send)
+        const remoteIds = new Set(remoteConvs.map((r) => r.id));
+        const localOnly = prev.filter(
+          (c) =>
+            !remoteIds.has(c.id) &&
+            (c.messages.some((m) => m.status === 'sending' || m.status === 'failed') ||
+              c.messages.length === 0)
+        );
+
+        return deduplicateConversations([...mergedRemote, ...localOnly], user.id);
+      });
+    });
+    return () => {
+      unsub();
+    };
+  }, [user?.id]);
+
+  // Real-time Firestore listener for the currently open chat thread + automatic read receipts
+  const conversationsRef = useRef<Conversation[]>(conversations);
+  conversationsRef.current = conversations;
+
+  useEffect(() => {
+    if (!user?.id || !activeOpenConvId) return;
+    const unsub = subscribeThreadMessages(
+      activeOpenConvId,
+      (remoteMessages) => {
+        setConversations((prev) =>
+          prev.map((c) => {
+            if (c.id !== activeOpenConvId) return c;
+            const remoteIds = new Set(remoteMessages.map((m) => m.id));
+            // Keep pending/failed outgoing messages visible so nothing ever vanishes silently
+            const pendingLocal = c.messages.filter(
+              (m) =>
+                !remoteIds.has(m.id) &&
+                (m.status === 'sending' || m.status === 'failed')
+            );
+            const combined = [...remoteMessages, ...pendingLocal];
+            return { ...c, messages: combined };
+          })
+        );
+
+        const convObj = conversationsRef.current.find((c) => c.id === activeOpenConvId);
+        if (convObj) {
+          void markThreadMessagesRead(convObj, user.id, remoteMessages);
+        }
+      },
+      (errMsg) => {
+        setChatSendError(`Message sync error: ${errMsg}`);
+      }
+    );
+    return () => {
+      unsub();
+    };
+  }, [user?.id, activeOpenConvId]);
 
   // Derive social graph strictly from real Firestore follow edges
   const followingIds = useMemo(() => {
@@ -506,6 +752,28 @@ export default function App() {
     [user]
   );
 
+  const handleViewStory = useCallback(
+    (storyId: string) => {
+      if (!user || !storyId) return;
+      const target = stories.find((s) => s.id === storyId);
+      if (!target || target.userId === user.id) return;
+      recordUniqueView(user.id, storyId, 'story').catch((err) => {
+        console.error('Unique story view recording failed:', err);
+      });
+    },
+    [user, stories]
+  );
+
+  const handleLikeStory = useCallback(
+    (story: TodayVibeStory) => {
+      if (!user || !story || story.userId === user.id) return;
+      toggleLikeRelation(user, story, 'story').catch((err) => {
+        console.error('Story like failed:', err);
+      });
+    },
+    [user]
+  );
+
   const handleLikePost = useCallback(
     (postId: string) => {
       if (!user) return;
@@ -526,6 +794,22 @@ export default function App() {
       return next;
     });
   };
+
+  const handleUpdatePost = useCallback((postId: string, patch: Partial<Post>) => {
+    setBasePosts((prev) =>
+      prev.map((p) => {
+        if (p.id !== postId) return p;
+        // Never overwrite immutable createdAt when editing or toggling post options
+        const { createdAt: _ignored, ...safePatch } = patch;
+        return { ...p, ...safePatch };
+      })
+    );
+  }, []);
+
+  const handleDeletePost = useCallback((postId: string) => {
+    setBasePosts((prev) => prev.filter((p) => p.id !== postId));
+    setCommentTargetId((prev) => (prev === postId ? null : prev));
+  }, []);
 
   const handleAddComment = useCallback(
     (targetId: string, text: string) => {
@@ -600,34 +884,151 @@ export default function App() {
     });
   }, [engagement.notifications]);
 
-  // Direct Message Sending (strictly deduplicated by canonical threadId / participantId)
+  // Real-time Direct Message Sending (atomic backend persist + optimistic status + retryable failure)
+  const commitOutgoingMessage = useCallback(
+    async (
+      threadId: string,
+      recipient: User,
+      text: string,
+      mediaUrl?: string,
+      existingMessageId?: string
+    ) => {
+      if (!user) return;
+      const cleanText = text.trim();
+      if (!cleanText && !mediaUrl) return;
+      setChatSendError(null);
+
+      const messageId =
+        existingMessageId ||
+        `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      const optimisticMsg: DirectMessage = {
+        id: messageId,
+        conversationId: threadId,
+        senderId: user.id,
+        recipientId: recipient.id,
+        text: cleanText,
+        mediaUrl,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        isRead: false,
+        status: 'sending',
+        seenAt: null,
+        createdAtMs: Date.now(),
+      };
+
+      setConversations((prev) => {
+        const cleaned = deduplicateConversations(prev, user.id);
+        const existingConv = cleaned.find((c) => c.id === threadId);
+        if (existingConv) {
+          const alreadyHasMsg = existingConv.messages.some((m) => m.id === messageId);
+          return cleaned.map((conv) =>
+            conv.id === threadId
+              ? {
+                  ...conv,
+                  lastMessage: cleanText || 'Sent a photo',
+                  lastMessageTimestamp: 'Now',
+                  lastSenderId: user.id,
+                  lastMessageId: messageId,
+                  lastMessageStatus: 'sending',
+                  lastMessageAtMs: Date.now(),
+                  messages: alreadyHasMsg
+                    ? conv.messages.map((m) =>
+                        m.id === messageId ? { ...m, status: 'sending', errorMessage: undefined } : m
+                      )
+                    : [...conv.messages, optimisticMsg],
+                }
+              : conv
+          );
+        }
+        const newConv: Conversation = {
+          id: threadId,
+          participant: recipient,
+          lastMessage: cleanText || 'Sent a photo',
+          lastMessageTimestamp: 'Now',
+          lastSenderId: user.id,
+          lastMessageId: messageId,
+          lastMessageStatus: 'sending',
+          lastMessageAtMs: Date.now(),
+          unreadCount: 0,
+          messages: [optimisticMsg],
+        };
+        return deduplicateConversations([newConv, ...cleaned], user.id);
+      });
+
+      const result = await sendRealtimeMessage({
+        sender: user,
+        recipient,
+        text: cleanText,
+        mediaUrl,
+        messageId,
+      });
+
+      if (result.ok) {
+        setConversations((prev) =>
+          prev.map((conv) =>
+            conv.id === threadId
+              ? {
+                  ...conv,
+                  lastMessageStatus:
+                    conv.lastMessageId === messageId && conv.lastMessageStatus === 'read'
+                      ? 'read'
+                      : conv.lastMessageId === messageId
+                      ? 'sent'
+                      : conv.lastMessageStatus,
+                  messages: conv.messages.map((m) =>
+                    m.id === messageId && m.status === 'sending'
+                      ? { ...m, status: 'sent', isRead: false }
+                      : m
+                  ),
+                }
+              : conv
+          )
+        );
+      } else {
+        setChatSendError(
+          result.error || 'Message failed to send. Tap the message to retry.'
+        );
+        setConversations((prev) =>
+          prev.map((conv) =>
+            conv.id === threadId
+              ? {
+                  ...conv,
+                  messages: conv.messages.map((m) =>
+                    m.id === messageId
+                      ? { ...m, status: 'failed', errorMessage: result.error }
+                      : m
+                  ),
+                }
+              : conv
+          )
+        );
+      }
+    },
+    [user]
+  );
+
   const handleSendMessage = (conversationId: string, text: string, mediaUrl?: string) => {
     if (!user) return;
-    const newMsg = {
-      id: `msg_${Date.now()}`,
-      conversationId,
-      senderId: user.id,
-      text,
-      mediaUrl,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      isRead: true,
-    };
+    const conv = conversationsRef.current.find((c) => c.id === conversationId);
+    if (!conv?.participant) {
+      setChatSendError('Could not find recipient for this conversation.');
+      return;
+    }
+    const threadId = getCanonicalThreadId(user.id, conv.participant.id);
+    void commitOutgoingMessage(threadId, conv.participant, text, mediaUrl);
+  };
 
-    setConversations((prev) =>
-      deduplicateConversations(
-        prev.map((conv) => {
-          if (conv.id === conversationId) {
-            return {
-              ...conv,
-              lastMessage: text,
-              lastMessageTimestamp: 'Just now',
-              messages: [...conv.messages, newMsg],
-            };
-          }
-          return conv;
-        }),
-        user.id
-      )
+  const handleRetryMessage = (conversationId: string, message: DirectMessage) => {
+    if (!user) return;
+    const conv = conversationsRef.current.find((c) => c.id === conversationId);
+    if (!conv?.participant) return;
+    const threadId = getCanonicalThreadId(user.id, conv.participant.id);
+    void commitOutgoingMessage(
+      threadId,
+      conv.participant,
+      message.text || '',
+      message.mediaUrl,
+      message.id
     );
   };
 
@@ -649,6 +1050,7 @@ export default function App() {
         user.id
       )
     );
+    void reactToRealtimeMessage(conversationId, messageId, emoji);
   };
 
   const upsertConversationWithUser = (recipient: User, text: string, mediaUrl?: string) => {
@@ -656,46 +1058,7 @@ export default function App() {
       return;
     }
     const threadId = getCanonicalThreadId(user.id, recipient.id);
-    const newMsg = {
-      id: `msg_${Date.now()}`,
-      conversationId: threadId,
-      senderId: user.id,
-      text,
-      mediaUrl,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      isRead: true,
-    };
-
-    setConversations((prev) => {
-      const cleaned = deduplicateConversations(prev, user.id);
-      const existingIdx = cleaned.findIndex(
-        (c) => c.id === threadId || c.participant.id === recipient.id
-      );
-      if (existingIdx !== -1) {
-        const updated = cleaned.map((c, idx) =>
-          idx === existingIdx
-            ? {
-                ...c,
-                id: threadId,
-                lastMessage: text,
-                lastMessageTimestamp: 'Just now',
-                messages: [...c.messages, newMsg],
-              }
-            : c
-        );
-        return deduplicateConversations(updated, user.id);
-      }
-
-      const newConv: Conversation = {
-        id: threadId,
-        participant: recipient,
-        lastMessage: text,
-        lastMessageTimestamp: 'Just now',
-        unreadCount: 0,
-        messages: [newMsg],
-      };
-      return deduplicateConversations([...cleaned, newConv], user.id);
-    });
+    void commitOutgoingMessage(threadId, recipient, text, mediaUrl);
   };
 
   const handleSendDMFromShare = (recipientId: string, text: string, mediaUrl?: string) => {
@@ -725,23 +1088,81 @@ export default function App() {
   const unreadMessagesTotal = conversations.reduce((acc, c) => acc + c.unreadCount, 0);
   const unreadNotificationsTotal = notifications.filter((n) => !n.read).length;
 
+  const handleSaveUserNote = useCallback(
+    (note: UserNote) => {
+      if (!user) return;
+      const saved = savePersistedNote(user.id, note);
+      setActiveUserNote(saved);
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              todayVibeStatus: saved.text || saved.musicTrack || saved.location || undefined,
+              note: saved,
+            }
+          : prev
+      );
+    },
+    [user]
+  );
+
+  const handleDeleteUserNote = useCallback(() => {
+    if (!user) return;
+    deletePersistedNote(user.id);
+    setActiveUserNote(null);
+    setUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            todayVibeStatus: undefined,
+            note: undefined,
+          }
+        : prev
+    );
+  }, [user]);
+
   const handleUserLogin = (loggedInUser: User) => {
     savePersistedSession(loggedInUser);
     const persistedContent = loadPersistedUserContent(loggedInUser.id);
-    setUser(loggedInUser);
+    const persistedNote = loadPersistedNote(loggedInUser.id);
+    setUser(
+      persistedNote
+        ? {
+            ...loggedInUser,
+            todayVibeStatus: persistedNote.text || persistedNote.musicTrack || persistedNote.location,
+            note: persistedNote,
+          }
+        : loggedInUser
+    );
+    setActiveUserNote(persistedNote);
     setStories(persistedContent.stories);
     setBasePosts(persistedContent.posts);
     setBaseReels(persistedContent.reels);
+    setSavedPostIds(loadSavedIds(loggedInUser.id, 'posts'));
+    setSavedReelIds(loadSavedIds(loggedInUser.id, 'reels'));
     setConversations(loadPersistedConversations(loggedInUser.id));
     setTabHistory([]);
     setAppStage('app');
     setCurrentTab('home');
+    // Prompt permissions ONLY once on first onboarding / first login for this profile
+    if (!hasCompletedOnboardingPermissions(loggedInUser.id)) {
+      setShowOnboardingPermissions(true);
+    } else {
+      setShowOnboardingPermissions(false);
+    }
   };
 
   const handleUserLogout = () => {
+    if (user?.id) {
+      void publishUserPresence(user.id, false);
+    }
     audioFocusManager.stopAll();
     clearPersistedSession();
     setUser(null);
+    setActiveUserNote(null);
+    setActiveOpenConvId('');
+    setChatSendError(null);
+    setPresenceByUserId({});
     setEngagement(EMPTY_ENGAGEMENT);
     setStories([]);
     setBasePosts([]);
@@ -749,6 +1170,7 @@ export default function App() {
     setConversations([]);
     setSavedPostIds(new Set());
     setSavedReelIds(new Set());
+    setShowOnboardingPermissions(false);
     setTabHistory([]);
     setCurrentTab('home');
     setActiveStoryIndex(null);
@@ -760,6 +1182,8 @@ export default function App() {
     setShowNotificationsModal(false);
     setShowEditProfileModal(false);
     setViewedUser(null);
+    setExploreViewerPostId(null);
+    setExploreViewerReelId(null);
     setSelectedMapLocation(null);
     setExitToast(false);
     setLoginResetKey((k) => k + 1);
@@ -774,7 +1198,9 @@ export default function App() {
     shareTarget !== null ||
     showNotificationsModal ||
     showEditProfileModal ||
-    viewedUser !== null;
+    viewedUser !== null ||
+    exploreViewerPostId !== null ||
+    exploreViewerReelId !== null;
 
   // Hard-stop Reels/Feed audio immediately whenever Story or any overlay opens
   useEffect(() => {
@@ -876,6 +1302,9 @@ export default function App() {
               if (restored?.user) {
                 setUser(restored.user);
                 setAppStage('app');
+                if (!hasCompletedOnboardingPermissions(restored.user.id)) {
+                  setShowOnboardingPermissions(true);
+                }
               } else {
                 setAppStage('login');
               }
@@ -893,8 +1322,8 @@ export default function App() {
         {/* 3. MAIN APP STAGE (Home, Reels, Messages, Search, Profile) */}
         {appStage === 'app' && user && !isComposerOpen && (
           <div className="flex-1 flex flex-col min-h-0 bg-black relative overflow-hidden">
-            {/* Fixed Top Header on main feed tabs; Profile and Messages render their own top headers */}
-            {currentTab !== 'profile' && currentTab !== 'messages' && (
+            {/* Fixed Top Header strictly on Home tab only (hidden/unmounted on Search, Reels, Messages, Profile) */}
+            {currentTab === 'home' && (
               <PhoneHeader
                 onOpenNotifications={() => setShowNotificationsModal(true)}
                 onOpenCreate={() => {
@@ -970,6 +1399,8 @@ export default function App() {
                             onShare={(p) => setShareTarget(p)}
                             onSelectLocation={handleLocationSelect}
                             onAddComment={handleAddComment}
+                            onUpdatePost={handleUpdatePost}
+                            onDeletePost={handleDeletePost}
                             isSuspended={isMediaOverlayOpen}
                           />
                         ))}
@@ -1023,15 +1454,35 @@ export default function App() {
               {currentTab === 'explore' && (
                 <div className="pb-4">
                   <ExploreAndMap
+                    currentUser={user}
+                    users={users}
+                    followingIds={followingIds}
                     posts={posts}
                     reels={reels}
                     stories={stories}
                     initialLocation={selectedMapLocation}
-                    onOpenPost={(p) => setCommentTargetId(p.id)}
-                    onOpenReel={() => navigateToTab('reels')}
+                    onOpenPost={(p) => {
+                      audioFocusManager.stopAll();
+                      setExploreViewerPostId(p.id);
+                    }}
+                    onOpenReel={(r) => {
+                      audioFocusManager.stopAll();
+                      setExploreViewerReelId(r.id);
+                    }}
                     onOpenStory={(s) => {
                       const idx = stories.findIndex((st) => st.id === s.id);
                       if (idx !== -1) setActiveStoryIndex(idx);
+                    }}
+                    onToggleFollow={handleToggleFollow}
+                    onOpenUserProfile={(targetUser) => {
+                      if (
+                        targetUser.id === user.id ||
+                        targetUser.username.toLowerCase() === user.username.toLowerCase()
+                      ) {
+                        navigateToTab('profile');
+                      } else {
+                        setViewedUser(targetUser);
+                      }
                     }}
                   />
                 </div>
@@ -1044,10 +1495,33 @@ export default function App() {
                     currentUser={user}
                     conversations={conversations}
                     users={users}
+                    activeConvId={activeOpenConvId}
+                    currentNote={activeUserNote}
+                    presenceByUserId={presenceByUserId}
+                    sendError={chatSendError}
+                    onDismissSendError={() => setChatSendError(null)}
+                    onOpenConversation={(conv) => {
+                      setActiveOpenConvId(conv.id);
+                      setChatSendError(null);
+                    }}
+                    onCloseConversation={() => setActiveOpenConvId('')}
                     onSendMessage={handleSendMessage}
+                    onRetryMessage={handleRetryMessage}
                     onReactMessage={handleReactMessage}
-                    onUpdateUserStatusNote={(note) => {
-                      setUser((prev) => (prev ? { ...prev, todayVibeStatus: note } : prev));
+                    onSaveNote={handleSaveUserNote}
+                    onDeleteNote={handleDeleteUserNote}
+                    onUpdateUserStatusNote={(noteText) => {
+                      if (!noteText.trim()) {
+                        handleDeleteUserNote();
+                        return;
+                      }
+                      handleSaveUserNote({
+                        id: activeUserNote?.id || `note_${Date.now()}`,
+                        userId: user.id,
+                        text: noteText.trim().slice(0, 60),
+                        audience: activeUserNote?.audience || 'mutual_followers',
+                        createdAt: activeUserNote?.createdAt || new Date().toISOString(),
+                      });
                     }}
                   />
                 </div>
@@ -1109,7 +1583,7 @@ export default function App() {
         )}
 
         {/* PHONE BOTTOM HOME INDICATOR BAR (Desktop phone frame preview only) */}
-        {!isComposerOpen && isPhoneFrame && currentTab !== 'messages' && (
+        {!isComposerOpen && isPhoneFrame && currentTab !== 'messages' && currentTab !== 'profile' && (
           <div className="hidden md:flex w-full bg-black py-1.5 justify-center shrink-0 select-none">
             <div className="w-32 h-1 bg-zinc-600 rounded-full" />
           </div>
@@ -1121,9 +1595,15 @@ export default function App() {
         <StoryViewerModal
           stories={stories}
           initialIndex={activeStoryIndex}
+          currentUser={user}
+          knownUsers={knownUsersMap}
+          likes={engagement.likes}
+          views={engagement.views}
           onClose={() => setActiveStoryIndex(null)}
           onSelectLocation={handleLocationSelect}
           onSendReply={handleStoryReply}
+          onToggleLike={handleLikeStory}
+          onViewStory={handleViewStory}
         />
       )}
 
@@ -1145,15 +1625,18 @@ export default function App() {
             setBaseReels((prev) => [newReel, ...prev]);
           }}
           onUpdateStatusNote={(note, emoji) => {
-            setUser((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    todayVibeStatus: note,
-                    statusEmoji: emoji || prev.statusEmoji,
-                  }
-                : prev
-            );
+            const cleanText = `${emoji ? `${emoji} ` : ''}${note}`.trim().slice(0, 60);
+            if (!cleanText) {
+              handleDeleteUserNote();
+              return;
+            }
+            handleSaveUserNote({
+              id: `note_${Date.now()}`,
+              userId: user.id,
+              text: cleanText,
+              audience: 'mutual_followers',
+              createdAt: new Date().toISOString(),
+            });
           }}
           onOpenReelsStudio={() => {
             setShowCreateModal(false);
@@ -1214,6 +1697,7 @@ export default function App() {
         <ShareModal
           target={shareTarget}
           users={users}
+          currentUser={user ?? undefined}
           onClose={() => setShareTarget(null)}
           onSendDM={handleSendDMFromShare}
           onShareCompleted={handleShareCompleted}
@@ -1271,17 +1755,122 @@ export default function App() {
                 const newConv: Conversation = {
                   id: threadId,
                   participant: u,
-                  lastMessage: 'Started a chat',
-                  lastMessageTimestamp: 'Just now',
+                  lastMessage: '',
+                  lastMessageTimestamp: '',
                   unreadCount: 0,
                   messages: [],
                 };
                 return deduplicateConversations([...cleaned, newConv], user.id);
               });
+              setActiveOpenConvId(threadId);
             }
             navigateToTab('messages');
           }}
           onToggleFollow={handleToggleFollow}
+        />
+      )}
+
+      {/* FULL-SCREEN EXPLORE POST VIEWER */}
+      {exploreViewerPostId && user && (() => {
+        const targetPost = posts.find((p) => p.id === exploreViewerPostId);
+        if (!targetPost) return null;
+        return (
+          <ExplorePostViewerModal
+            post={targetPost}
+            currentUser={user}
+            isSuspended={
+              commentTargetId !== null ||
+              shareTarget !== null ||
+              viewedUser !== null ||
+              activeStoryIndex !== null
+            }
+            onClose={() => {
+              audioFocusManager.stopAll();
+              setExploreViewerPostId(null);
+            }}
+            onLike={handleLikePost}
+            onSave={handleSavePost}
+            onOpenComments={(p) => setCommentTargetId(p.id)}
+            onShare={(p) => setShareTarget(p)}
+            onAddComment={handleAddComment}
+            onSelectLocation={(loc) => {
+              setExploreViewerPostId(null);
+              handleLocationSelect(loc);
+            }}
+            onUpdatePost={handleUpdatePost}
+            onDeletePost={handleDeletePost}
+          />
+        );
+      })()}
+
+      {/* FULL-SCREEN EXPLORE REEL VIEWER (starts directly on the tapped Reel) */}
+      {exploreViewerReelId && user && (
+        <div className="fixed inset-0 z-50 h-[100dvh] w-full bg-black overflow-hidden">
+          <ReelsViewer
+            reels={reels}
+            currentUser={user}
+            followingIds={followingIds}
+            initialReelId={exploreViewerReelId}
+            onBack={() => {
+              audioFocusManager.stopAll();
+              setExploreViewerReelId(null);
+            }}
+            onToggleFollow={handleToggleFollow}
+            onViewReel={handleViewReel}
+            onLikeReel={handleLikeReel}
+            onSaveReel={handleSaveReel}
+            onOpenComments={(r) => setCommentTargetId(r.id)}
+            onShareReel={(r) => setShareTarget(r)}
+            onCreateReel={() => {
+              setExploreViewerReelId(null);
+              setShowReelStudio(true);
+            }}
+            isSuspended={
+              commentTargetId !== null ||
+              shareTarget !== null ||
+              viewedUser !== null ||
+              activeStoryIndex !== null ||
+              isComposerOpen
+            }
+            onDeleteReel={(reelId) => {
+              setBaseReels((prev) => prev.filter((r) => r.id !== reelId));
+              if (exploreViewerReelId === reelId) {
+                setExploreViewerReelId(null);
+              }
+            }}
+            onSelectLocation={(loc) => {
+              setExploreViewerReelId(null);
+              handleLocationSelect(loc);
+            }}
+            onOpenUserProfile={(creator) => {
+              const found = knownUsersMap.get(creator.id) || {
+                id: creator.id,
+                username: creator.username,
+                name: creator.name,
+                avatar: creator.avatar,
+                bio: '',
+                verified: creator.verified || false,
+                followersCount: 0,
+                followingCount: 0,
+                postsCount: 0,
+              };
+              setExploreViewerReelId(null);
+              if (found.id === user.id) {
+                navigateToTab('profile');
+              } else {
+                setViewedUser(found);
+              }
+            }}
+          />
+        </div>
+      )}
+
+      {/* ONE-TIME FIRST-PROFILE ONBOARDING PERMISSIONS MODAL */}
+      {showOnboardingPermissions && user && (
+        <OnboardingPermissionsModal
+          userId={user.id}
+          displayName={user.name || user.username}
+          onComplete={() => setShowOnboardingPermissions(false)}
         />
       )}
     </div>

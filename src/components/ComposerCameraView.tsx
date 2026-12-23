@@ -12,6 +12,13 @@ import {
   Upload,
 } from 'lucide-react';
 import { useBackHandler } from '../utils/backNavigation';
+import {
+  CameraErrorDiagnosis,
+  diagnoseCameraError,
+  getSettingsGuidanceText,
+  openSafeCameraStream,
+  queryBrowserPermissionStatus,
+} from '../utils/movixaPermissions';
 
 export type ComposerMode = 'post' | 'story' | 'instant' | 'reel';
 
@@ -51,7 +58,10 @@ export const ComposerCameraView: React.FC<ComposerCameraViewProps> = ({
     mode === 'reel' ? 'video' : 'photo'
   );
   const [cameraReady, setCameraReady] = useState(false);
-  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraDiagnosis, setCameraDiagnosis] = useState<CameraErrorDiagnosis | null>(null);
+  const [showSettingsHelp, setShowSettingsHelp] = useState(false);
+  const [isRetryingCamera, setIsRetryingCamera] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
@@ -65,6 +75,9 @@ export const ComposerCameraView: React.FC<ComposerCameraViewProps> = ({
   const chunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraReadyRef = useRef(false);
+  cameraReadyRef.current = cameraReady;
 
   useBackHandler(showSettings, () => setShowSettings(false), 30);
 
@@ -87,22 +100,21 @@ export const ComposerCameraView: React.FC<ComposerCameraViewProps> = ({
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const initCamera = async () => {
+  const initCameraAttempt = useCallback(
+    async (isCancelled: () => boolean) => {
       stopStream();
+      setIsRetryingCamera(true);
       setCameraReady(false);
-      setCameraError(null);
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError('Camera unavailable on this device. Use gallery or upload.');
-        return;
-      }
+      // Do NOT short-circuit on cached permissions.query('camera') === 'denied'
+      // because Android WebViews/browsers frequently cache stale denied states until getUserMedia runs.
+      void queryBrowserPermissionStatus('camera');
+
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode },
-          audio: mode === 'reel' || captureKind === 'video',
-        });
-        if (!active) {
+        const stream = await openSafeCameraStream(
+          facingMode,
+          mode === 'reel' || captureKind === 'video'
+        );
+        if (isCancelled()) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
@@ -111,18 +123,72 @@ export const ComposerCameraView: React.FC<ComposerCameraViewProps> = ({
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
         }
+        setCameraDiagnosis(null);
+        setShowSettingsHelp(false);
         setCameraReady(true);
-      } catch {
-        if (!active) return;
-        setCameraError('Camera permission denied. Upload a photo or video below.');
+      } catch (err) {
+        if (isCancelled()) return;
+        setCameraReady(false);
+        setCameraDiagnosis(diagnoseCameraError(err));
+      } finally {
+        if (!isCancelled()) {
+          setIsRetryingCamera(false);
+        }
       }
-    };
-    initCamera();
+    },
+    [facingMode, captureKind, mode, stopStream]
+  );
+
+  // Open camera on mount, facing/mode change, or explicit Try again
+  useEffect(() => {
+    let active = true;
+    void initCameraAttempt(() => !active);
     return () => {
       active = false;
       stopStream();
     };
-  }, [facingMode, captureKind, mode, stopStream]);
+  }, [initCameraAttempt, retryKey, stopStream]);
+
+  // Automatically re-check and open camera when returning from Settings or when permission flips to granted
+  useEffect(() => {
+    const triggerRecheck = () => {
+      if (!cameraReadyRef.current) {
+        setRetryKey((k) => k + 1);
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerRecheck();
+      }
+    };
+    window.addEventListener('focus', triggerRecheck);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    let permStatus: PermissionStatus | null = null;
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      navigator.permissions
+        .query({ name: 'camera' as PermissionName })
+        .then((status) => {
+          permStatus = status;
+          status.onchange = () => {
+            if (status.state === 'granted') {
+              triggerRecheck();
+            }
+          };
+        })
+        .catch(() => {
+          // Unsupported on this WebView
+        });
+    }
+
+    return () => {
+      window.removeEventListener('focus', triggerRecheck);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (permStatus) {
+        permStatus.onchange = null;
+      }
+    };
+  }, []);
 
   const handleToggleFlash = async () => {
     const next = flashMode === 'off' ? 'on' : flashMode === 'on' ? 'auto' : 'off';
@@ -235,7 +301,14 @@ export const ComposerCameraView: React.FC<ComposerCameraViewProps> = ({
         ref={fileInputRef}
         type="file"
         accept="image/*,video/*"
-        capture={facingMode === 'user' ? 'user' : 'environment'}
+        capture="environment"
+        onChange={handleFilePicked}
+        className="hidden"
+      />
+      <input
+        ref={uploadInputRef}
+        type="file"
+        accept="image/*,video/*"
         onChange={handleFilePicked}
         className="hidden"
       />
@@ -266,20 +339,55 @@ export const ComposerCameraView: React.FC<ComposerCameraViewProps> = ({
           </div>
         )}
 
-        {/* Fallback when camera unavailable */}
-        {cameraError && (
+        {/* Fallback when camera is denied, embedded-blocked, or unavailable */}
+        {cameraDiagnosis && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 px-8 text-center bg-gradient-to-b from-zinc-900 via-zinc-950 to-black">
             <div className="w-16 h-16 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400">
               <Camera size={28} />
             </div>
-            <p className="text-sm font-medium text-zinc-300 max-w-xs">
-              {cameraError}
-            </p>
-            <div className="flex items-center gap-2.5">
+            <div className="space-y-1.5 max-w-xs">
+              <p className="text-sm font-semibold text-white">{cameraDiagnosis.title}</p>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                {cameraDiagnosis.kind === 'denied' && showSettingsHelp
+                  ? getSettingsGuidanceText('camera')
+                  : cameraDiagnosis.message}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              {cameraDiagnosis.kind === 'denied' && (
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsHelp(true)}
+                  className="px-4 py-2.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Settings size={14} />
+                  <span>Open Settings</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isRetryingCamera}
+                onClick={() => {
+                  setCameraDiagnosis(null);
+                  setRetryKey((k) => k + 1);
+                }}
+                className="px-4 py-2.5 rounded-full bg-blue-500 hover:bg-blue-600 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5"
+              >
+                <RefreshCw size={14} className={isRetryingCamera ? 'animate-spin' : ''} />
+                <span>{isRetryingCamera ? 'Checking...' : 'Try again'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 className="px-4 py-2.5 rounded-full bg-white text-black text-xs font-bold flex items-center gap-1.5"
+              >
+                <Camera size={14} />
+                <span>Use camera</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => uploadInputRef.current?.click()}
+                className="px-4 py-2.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-semibold flex items-center gap-1.5"
               >
                 <Upload size={14} />
                 <span>Upload media</span>
@@ -287,7 +395,7 @@ export const ComposerCameraView: React.FC<ComposerCameraViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenGallery}
-                className="px-4 py-2.5 rounded-full bg-zinc-800 text-white text-xs font-semibold"
+                className="px-4 py-2.5 rounded-full bg-zinc-900 border border-zinc-700 text-white text-xs font-semibold"
               >
                 Open gallery
               </button>

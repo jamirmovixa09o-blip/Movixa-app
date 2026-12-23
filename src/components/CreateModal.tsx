@@ -27,7 +27,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { Post, Reel, TodayVibeStory, User } from '../types';
+import { Post, PostCropTransform, Reel, TodayVibeStory, User } from '../types';
 import { StoryMusicPickerModal, StoryMusicTrack } from './StoryMusicPickerModal';
 import { ComposerAudioSheet } from './ComposerAudioSheet';
 import { PostShareFlow, PostSharePayload } from './PostShareFlow';
@@ -38,6 +38,7 @@ import {
 } from './ComposerCameraView';
 import { useBackHandler } from '../utils/backNavigation';
 import { audioFocusManager } from '../utils/audioFocusManager';
+import { clampCropOffset, getCropMediaStyle } from '../utils/cropTransform';
 import confetti from 'canvas-confetti';
 
 interface CreateModalProps {
@@ -247,11 +248,13 @@ export const CreateModal: React.FC<CreateModalProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([INITIAL_GALLERY[0].id]);
   const [activePreviewId, setActivePreviewId] = useState<string>(INITIAL_GALLERY[0].id);
 
-  // Preview aspect ratio & pinch/zoom/pan
+  // Preview aspect ratio, fit/fill mode & pinch/zoom/pan (offsets stored in % of frame)
   const [aspectRatio, setAspectRatio] = useState<AspectMode>('square');
+  const [fitMode, setFitMode] = useState<'fill' | 'fit'>('fill');
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const cropFrameRef = useRef<HTMLDivElement | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number; w: number; h: number } | null>(null);
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
 
   // Edit tools
@@ -546,27 +549,51 @@ export const CreateModal: React.FC<CreateModalProps> = ({
     setStep('edit');
   };
 
-  // Pinch / drag handlers for gallery preview
+  // Build persistent cropTransform (percentages so framing matches at any viewport size)
+  const currentCropTransform: PostCropTransform = useMemo(
+    () => ({
+      scale: Number(zoom.toFixed(2)),
+      offsetX: Number(pan.x.toFixed(2)),
+      offsetY: Number(pan.y.toFixed(2)),
+      aspectRatio: aspectRatio === 'square' ? 'square' : 'portrait',
+      fitMode,
+    }),
+    [zoom, pan.x, pan.y, aspectRatio, fitMode]
+  );
+
+  // Pinch / drag / wheel handlers for gallery preview (percent-based offsets)
   const handlePreviewWheel = (e: React.WheelEvent) => {
     e.preventDefault();
-    setZoom((z) => Math.min(3, Math.max(1, Number((z - e.deltaY * 0.002).toFixed(2)))));
+    setZoom((z) => {
+      const next = Math.min(3, Math.max(1, Number((z - e.deltaY * 0.002).toFixed(2))));
+      setPan((p) => ({
+        x: clampCropOffset(p.x, next),
+        y: clampCropOffset(p.y, next),
+      }));
+      return next;
+    });
   };
 
   const handlePreviewPointerDown = (e: React.PointerEvent) => {
     if (zoom <= 1) return;
+    const rect = cropFrameRef.current?.getBoundingClientRect();
     dragStartRef.current = {
       x: e.clientX,
       y: e.clientY,
       panX: pan.x,
       panY: pan.y,
+      w: Math.max(1, rect?.width || 300),
+      h: Math.max(1, rect?.height || 300),
     };
   };
 
   const handlePreviewPointerMove = (e: React.PointerEvent) => {
     if (!dragStartRef.current) return;
+    const dxPct = ((e.clientX - dragStartRef.current.x) / dragStartRef.current.w) * 100;
+    const dyPct = ((e.clientY - dragStartRef.current.y) / dragStartRef.current.h) * 100;
     setPan({
-      x: Math.max(-120, Math.min(120, dragStartRef.current.panX + (e.clientX - dragStartRef.current.x))),
-      y: Math.max(-120, Math.min(120, dragStartRef.current.panY + (e.clientY - dragStartRef.current.y))),
+      x: clampCropOffset(dragStartRef.current.panX + dxPct, zoom),
+      y: clampCropOffset(dragStartRef.current.panY + dyPct, zoom),
     });
   };
 
@@ -576,6 +603,7 @@ export const CreateModal: React.FC<CreateModalProps> = ({
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length === 2) {
+      dragStartRef.current = null;
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       pinchStartRef.current = { dist: Math.hypot(dx, dy), zoom };
@@ -587,8 +615,13 @@ export const CreateModal: React.FC<CreateModalProps> = ({
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const dist = Math.hypot(dx, dy);
-      const scale = dist / Math.max(1, pinchStartRef.current.dist);
-      setZoom(Math.min(3, Math.max(1, Number((pinchStartRef.current.zoom * scale).toFixed(2)))));
+      const scaleRatio = dist / Math.max(1, pinchStartRef.current.dist);
+      const nextZoom = Math.min(3, Math.max(1, Number((pinchStartRef.current.zoom * scaleRatio).toFixed(2))));
+      setZoom(nextZoom);
+      setPan((p) => ({
+        x: clampCropOffset(p.x, nextZoom),
+        y: clampCropOffset(p.y, nextZoom),
+      }));
     }
   };
 
@@ -699,8 +732,10 @@ export const CreateModal: React.FC<CreateModalProps> = ({
   const handlePublishPost = () => {
     stopAudioPreview();
     const images = selectedItems.map((item) => item.url);
+    const nowMs = Date.now();
+    const createdAtIso = new Date(nowMs).toISOString();
     const newPost: Post = {
-      id: `post_${Date.now()}`,
+      id: `post_${nowMs}`,
       userId: currentUser.id,
       username: currentUser.username,
       userAvatar: currentUser.avatar,
@@ -714,7 +749,8 @@ export const CreateModal: React.FC<CreateModalProps> = ({
       isLiked: false,
       isSaved: false,
       commentsCount: 0,
-      timestamp: 'JUST NOW',
+      createdAt: createdAtIso,
+      timestamp: createdAtIso,
       comments: [],
       musicTrackId: selectedMusic?.trackId,
       musicTrack: selectedMusic
@@ -723,8 +759,8 @@ export const CreateModal: React.FC<CreateModalProps> = ({
       musicArtist: selectedMusic?.artist,
       musicPreviewUrl: selectedMusic?.previewUrl,
       musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
-      aspectRatio:
-        aspectRatio === 'portrait' ? 'portrait' : aspectRatio === 'square' ? 'square' : 'portrait',
+      aspectRatio: currentCropTransform.aspectRatio,
+      cropTransform: currentCropTransform,
       audience,
       filterStyle: combinedFilterCss || undefined,
     };
@@ -822,6 +858,11 @@ export const CreateModal: React.FC<CreateModalProps> = ({
           >
             {activeItem && (
               <div
+                ref={cropFrameRef}
+                onDoubleClick={() => {
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
                 className={`relative overflow-hidden transition-all duration-200 ${
                   aspectRatio === 'square'
                     ? 'h-full aspect-square max-w-full'
@@ -838,9 +879,7 @@ export const CreateModal: React.FC<CreateModalProps> = ({
                     muted
                     playsInline
                     className="w-full h-full object-cover"
-                    style={{
-                      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                    }}
+                    style={getCropMediaStyle(currentCropTransform)}
                   />
                 ) : (
                   <img
@@ -848,31 +887,56 @@ export const CreateModal: React.FC<CreateModalProps> = ({
                     alt={activeItem.label}
                     draggable={false}
                     className="w-full h-full object-cover"
-                    style={{
-                      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                    }}
+                    style={getCropMediaStyle(currentCropTransform)}
                   />
                 )}
               </div>
             )}
 
-            {/* Aspect Ratio Toggle (Bottom-left of preview) */}
-            <button
-              type="button"
-              onClick={handleCycleAspect}
-              aria-label="Toggle crop ratio"
-              className="absolute bottom-3 left-3 w-8 h-8 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-md border border-white/15 flex items-center justify-center text-white"
-            >
-              {aspectRatio === 'full' ? (
-                <Minimize2 size={15} />
-              ) : aspectRatio === 'portrait' ? (
-                <RectangleVertical size={15} />
-              ) : (
-                <Maximize2 size={15} />
-              )}
-            </button>
+            {/* Aspect Ratio + Fit/Fill + Reset Controls (Bottom-left of preview) */}
+            <div className="absolute bottom-3 left-3 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleCycleAspect}
+                aria-label="Toggle crop ratio"
+                title="Toggle aspect ratio"
+                className="w-8 h-8 rounded-full bg-black/70 hover:bg-black/90 backdrop-blur-md border border-white/15 flex items-center justify-center text-white"
+              >
+                {aspectRatio === 'full' ? (
+                  <Minimize2 size={15} />
+                ) : aspectRatio === 'portrait' ? (
+                  <RectangleVertical size={15} />
+                ) : (
+                  <Maximize2 size={15} />
+                )}
+              </button>
 
-            <span className="absolute bottom-3 right-3 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md text-[10px] font-semibold text-zinc-200">
+              <button
+                type="button"
+                onClick={() => setFitMode((m) => (m === 'fill' ? 'fit' : 'fill'))}
+                aria-label="Toggle fit or fill"
+                className="h-8 px-2.5 rounded-full bg-black/70 hover:bg-black/90 backdrop-blur-md border border-white/15 text-[10px] font-semibold text-white uppercase tracking-wide"
+              >
+                {fitMode === 'fill' ? 'Fill' : 'Fit'}
+              </button>
+
+              {(zoom > 1 || pan.x !== 0 || pan.y !== 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setZoom(1);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                  aria-label="Reset crop"
+                  title="Reset zoom and position"
+                  className="w-8 h-8 rounded-full bg-black/70 hover:bg-black/90 backdrop-blur-md border border-white/15 flex items-center justify-center text-white"
+                >
+                  <RotateCcw size={13} />
+                </button>
+              )}
+            </div>
+
+            <span className="absolute bottom-3 right-3 px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-md text-[10px] font-semibold text-zinc-200 border border-white/10">
               {aspectRatio === 'square'
                 ? '1:1'
                 : aspectRatio === 'portrait'
@@ -1145,7 +1209,7 @@ export const CreateModal: React.FC<CreateModalProps> = ({
                   muted
                   playsInline
                   className="w-full h-full object-cover"
-                  style={{ filter: combinedFilterCss || undefined }}
+                  style={getCropMediaStyle(currentCropTransform, combinedFilterCss)}
                 />
               ) : (
                 <img
@@ -1153,7 +1217,7 @@ export const CreateModal: React.FC<CreateModalProps> = ({
                   alt={activeItem.label}
                   draggable={false}
                   className="w-full h-full object-cover"
-                  style={{ filter: combinedFilterCss || undefined }}
+                  style={getCropMediaStyle(currentCropTransform, combinedFilterCss)}
                 />
               )}
 
@@ -1501,6 +1565,7 @@ export const CreateModal: React.FC<CreateModalProps> = ({
           initialFilterId={selectedFilterId}
           filters={FILTERS}
           combinedFilterCss={combinedFilterCss}
+          cropTransform={currentCropTransform}
           selectedMusic={selectedMusic}
           isAudioMuted={isAudioMuted}
           onToggleMute={() => setIsAudioMuted((m) => !m)}
@@ -1521,8 +1586,10 @@ export const CreateModal: React.FC<CreateModalProps> = ({
           onPublish={(payload: PostSharePayload) => {
             stopAudioPreview();
             const images = selectedItems.map((item) => item.url);
+            const nowMs = Date.now();
+            const createdAtIso = new Date(nowMs).toISOString();
             const newPost: Post = {
-              id: `post_${Date.now()}`,
+              id: `post_${nowMs}`,
               userId: currentUser.id,
               username: currentUser.username,
               userAvatar: currentUser.avatar,
@@ -1534,7 +1601,8 @@ export const CreateModal: React.FC<CreateModalProps> = ({
               isLiked: false,
               isSaved: false,
               commentsCount: 0,
-              timestamp: payload.scheduledAt ? 'SCHEDULED' : 'JUST NOW',
+              createdAt: createdAtIso,
+              timestamp: payload.scheduledAt ? 'Scheduled' : createdAtIso,
               comments: [],
               musicTrackId: selectedMusic?.trackId,
               musicTrack: selectedMusic
@@ -1543,12 +1611,9 @@ export const CreateModal: React.FC<CreateModalProps> = ({
               musicArtist: selectedMusic?.artist,
               musicPreviewUrl: selectedMusic?.previewUrl,
               musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
-              aspectRatio:
-                aspectRatio === 'portrait'
-                  ? 'portrait'
-                  : aspectRatio === 'square'
-                  ? 'square'
-                  : 'portrait',
+              aspectRatio: currentCropTransform.aspectRatio,
+              cropTransform: currentCropTransform,
+              altText: payload.altText,
               audience: payload.audience,
               filterStyle: payload.filterStyle,
               drawingDataUrl: payload.drawingDataUrl,
@@ -1593,7 +1658,7 @@ export const CreateModal: React.FC<CreateModalProps> = ({
                 musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
                 aiLabel: payload.aiLabel,
                 drawingDataUrl: payload.drawingDataUrl,
-                createdAt: 'Just now',
+                createdAt: new Date().toISOString(),
                 viewed: false,
                 likesCount: 0,
                 isLiked: false,
@@ -1626,6 +1691,7 @@ export const CreateModal: React.FC<CreateModalProps> = ({
                 musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
                 location: payload.location,
                 comments: [],
+                cropTransform: currentCropTransform,
               };
               onAddReel(crossReel);
             }

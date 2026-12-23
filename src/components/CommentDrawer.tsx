@@ -34,7 +34,9 @@ export const CommentDrawer: React.FC<CommentDrawerProps> = ({
         {/* HEADER */}
         <div className="p-3.5 border-b border-zinc-800 flex items-center justify-between">
           <span className="font-bold text-sm text-white">
-            Comments ({target.comments.length})
+            {'commentsDisabled' in target && target.commentsDisabled
+              ? 'Comments'
+              : `Comments (${target.comments.length})`}
           </span>
           <button
             onClick={onClose}

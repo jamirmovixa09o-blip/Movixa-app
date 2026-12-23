@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
-import { X, Search, Check, Send, Link as LinkIcon, Sparkles } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { X, Search, Check, Link as LinkIcon, Loader2, UserX } from 'lucide-react';
 import { Post, Reel, User } from '../types';
+import { filterAndRankProfiles, searchPublicProfiles } from '../utils/movixaAuth';
 import confetti from 'canvas-confetti';
 
 interface ShareModalProps {
   target: Post | Reel | null;
   users: User[];
+  currentUser?: User;
   onClose: () => void;
   onSendDM: (recipientId: string, text: string, mediaUrl?: string) => void;
   onShareCompleted?: (target: Post | Reel, channel: 'dm' | 'copy_link', recipientId?: string) => void;
@@ -14,23 +16,75 @@ interface ShareModalProps {
 export const ShareModal: React.FC<ShareModalProps> = ({
   target,
   users,
+  currentUser,
   onClose,
   onSendDM,
   onShareCompleted,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [remoteUsers, setRemoteUsers] = useState<User[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const [hasResolvedQuery, setHasResolvedQuery] = useState('');
   const [sentUsers, setSentUsers] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
 
+  const localCandidates = useMemo<User[]>(() => {
+    const list: User[] = [];
+    if (currentUser) list.push(currentUser);
+    if (users.length > 0) list.push(...users);
+    return list;
+  }, [currentUser, users]);
+
+  useEffect(() => {
+    if (!target) return;
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedQuery('');
+      setIsSearching(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(trimmed);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, target]);
+
+  useEffect(() => {
+    if (!target) return;
+    const trimmed = debouncedQuery.trim();
+    let cancelled = false;
+    setIsSearching(true);
+    searchPublicProfiles(trimmed, localCandidates)
+      .then((results) => {
+        if (!cancelled) {
+          setRemoteUsers(results);
+          setHasResolvedQuery(trimmed.toLowerCase());
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsSearching(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [target, debouncedQuery, localCandidates]);
+
+  const filteredUsers = useMemo(
+    () => filterAndRankProfiles([...localCandidates, ...remoteUsers], searchQuery),
+    [localCandidates, remoteUsers, searchQuery]
+  );
+
   if (!target) return null;
 
-  const filteredUsers = users.filter((u) => {
-    if (!searchQuery.trim()) return true;
-    return (
-      u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      u.username.toLowerCase().includes(searchQuery.toLowerCase())
-    );
-  });
+  const isTyping = searchQuery.trim().length > 0;
+  const isWaiting =
+    isTyping &&
+    (isSearching ||
+      debouncedQuery.trim().toLowerCase() !== searchQuery.trim().toLowerCase() ||
+      hasResolvedQuery !== debouncedQuery.trim().toLowerCase());
 
   const handleSendToUser = (user: User) => {
     if (sentUsers[user.id]) return;
@@ -89,37 +143,78 @@ export const ShareModal: React.FC<ShareModalProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search people..."
-              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-9 pr-3 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
+              aria-label="Search people"
+              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-9 pr-8 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setDebouncedQuery('');
+                  setHasResolvedQuery('');
+                }}
+                aria-label="Clear search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800"
+              >
+                <X size={13} />
+              </button>
+            )}
           </div>
         </div>
 
         {/* USER LIST */}
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
           {filteredUsers.length === 0 ? (
-            <div className="py-10 px-4 text-center space-y-1">
-              <p className="text-xs font-semibold text-zinc-300">No other accounts found</p>
-              <p className="text-[11px] text-zinc-500">
-                Use Copy Movixa Link below to share.
-              </p>
-            </div>
+            isWaiting ? (
+              <div className="py-10 px-4 flex flex-col items-center gap-2 text-zinc-400">
+                <Loader2 size={18} className="animate-spin" />
+                <p className="text-xs">Searching accounts...</p>
+              </div>
+            ) : isTyping ? (
+              <div className="py-10 px-4 text-center space-y-1.5">
+                <div className="w-10 h-10 mx-auto rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400">
+                  <UserX size={18} />
+                </div>
+                <p className="text-xs font-semibold text-white">
+                  No profile or account exists with this name.
+                </p>
+                <p className="text-[11px] text-zinc-500">
+                  Try checking the spelling or searching another username.
+                </p>
+              </div>
+            ) : (
+              <div className="py-10 px-4 text-center space-y-1">
+                <p className="text-xs font-semibold text-zinc-300">No other accounts found</p>
+                <p className="text-[11px] text-zinc-500">
+                  Use Copy Movixa Link below to share.
+                </p>
+              </div>
+            )
           ) : (
             filteredUsers.map((user) => {
               const isSent = sentUsers[user.id];
+              const isSelf =
+                currentUser &&
+                (user.id === currentUser.id ||
+                  user.username.toLowerCase() === currentUser.username.toLowerCase());
               return (
                 <div
                   key={user.id}
                   className="flex items-center justify-between p-2 rounded-xl hover:bg-zinc-900/60 transition-colors"
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
                     <img
                       src={user.avatar}
                       alt={user.name}
-                      className="w-10 h-10 rounded-full object-cover"
+                      className="w-10 h-10 rounded-full object-cover shrink-0"
                     />
-                    <div>
-                      <p className="font-semibold text-xs text-white">{user.name}</p>
-                      <p className="text-[11px] text-zinc-500">@{user.username}</p>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-xs text-white truncate">
+                        {user.name}
+                        {isSelf && <span className="text-zinc-400 font-normal"> · You</span>}
+                      </p>
+                      <p className="text-[11px] text-zinc-500 truncate">@{user.username}</p>
                     </div>
                   </div>
 

@@ -1,24 +1,31 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Search,
   MapPin,
-  Grid,
-  Map as MapIcon,
   Play,
   Heart,
   MessageCircle,
-  Sparkles,
   Compass,
   Layers,
   X,
   ExternalLink,
+  UserX,
+  Loader2,
+  Eye,
+  Copy,
+  ArrowLeft,
 } from 'lucide-react';
-import { APIProvider, Map, AdvancedMarker, Pin } from '@vis.gl/react-google-maps';
-import { Post, Reel, TodayVibeStory, LocationTag } from '../types';
-import { exploreCategories, popularLocations } from '../data/mockData';
+import { APIProvider, Map, AdvancedMarker } from '@vis.gl/react-google-maps';
+import { Post, Reel, TodayVibeStory, LocationTag, User } from '../types';
+import { getCropMediaStyle } from '../utils/cropTransform';
+import { filterAndRankProfiles, searchPublicProfiles } from '../utils/movixaAuth';
+import { popularLocations } from '../data/mockData';
 import { useBackHandler } from '../utils/backNavigation';
 
 interface ExploreAndMapProps {
+  currentUser?: User;
+  users?: User[];
+  followingIds?: Set<string>;
   posts: Post[];
   reels: Reel[];
   stories: TodayVibeStory[];
@@ -26,9 +33,14 @@ interface ExploreAndMapProps {
   onOpenPost: (post: Post) => void;
   onOpenReel: (reel: Reel) => void;
   onOpenStory: (story: TodayVibeStory) => void;
+  onOpenUserProfile?: (user: User) => void;
+  onToggleFollow?: (userId: string) => void;
 }
 
 export const ExploreAndMap: React.FC<ExploreAndMapProps> = ({
+  currentUser,
+  users = [],
+  followingIds,
   posts,
   reels,
   stories,
@@ -36,10 +48,15 @@ export const ExploreAndMap: React.FC<ExploreAndMapProps> = ({
   onOpenPost,
   onOpenReel,
   onOpenStory,
+  onOpenUserProfile,
+  onToggleFollow,
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'map'>(initialLocation ? 'map' : 'grid');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('For You');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [remoteProfiles, setRemoteProfiles] = useState<User[]>([]);
+  const [isSearchingProfiles, setIsSearchingProfiles] = useState(false);
+  const [hasResolvedQuery, setHasResolvedQuery] = useState<string>('');
   const [selectedPlaceItem, setSelectedPlaceItem] = useState<{
     id: string;
     title: string;
@@ -61,6 +78,71 @@ export const ExploreAndMap: React.FC<ExploreAndMapProps> = ({
 
   useBackHandler(selectedPlaceItem !== null, () => setSelectedPlaceItem(null), 30);
   useBackHandler(viewMode === 'map', () => setViewMode('grid'), 10);
+
+  // Debounce typing (~180ms) for smooth lag-free live account search
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedQuery('');
+      setIsSearchingProfiles(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(trimmed);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Combine caller-provided accounts including the currently logged-in account
+  const localProfileCandidates = useMemo<User[]>(() => {
+    const list: User[] = [];
+    if (currentUser) list.push(currentUser);
+    if (users.length > 0) list.push(...users);
+    return list;
+  }, [currentUser, users]);
+
+  // Query all real registered profiles in Firestore on debounced search input
+  useEffect(() => {
+    const trimmed = debouncedQuery.trim();
+    if (!trimmed) {
+      setRemoteProfiles([]);
+      setIsSearchingProfiles(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsSearchingProfiles(true);
+    searchPublicProfiles(trimmed, localProfileCandidates)
+      .then((results) => {
+        if (!cancelled) {
+          setRemoteProfiles(results);
+          setHasResolvedQuery(trimmed.toLowerCase());
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsSearchingProfiles(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedQuery, localProfileCandidates]);
+
+  // Instant ranked matches merged with latest Firestore results
+  const matchedProfiles = useMemo<User[]>(() => {
+    const activeQuery = searchQuery.trim();
+    if (!activeQuery) return [];
+    return filterAndRankProfiles([...localProfileCandidates, ...remoteProfiles], activeQuery);
+  }, [searchQuery, localProfileCandidates, remoteProfiles]);
+
+  const isTyping = searchQuery.trim().length > 0;
+  const isWaitingForResults =
+    isTyping &&
+    (isSearchingProfiles ||
+      debouncedQuery.trim().toLowerCase() !== searchQuery.trim().toLowerCase() ||
+      hasResolvedQuery !== debouncedQuery.trim().toLowerCase());
 
   // Collect all geo-tagged items
   const mapItems: Array<{
@@ -122,20 +204,19 @@ export const ExploreAndMap: React.FC<ExploreAndMapProps> = ({
     }
   });
 
-  // Build grid items strictly from real posts and reels (no mock creators)
+  const formatCompactViews = (count: number): string => {
+    const safe = Math.max(0, Math.round(Number(count) || 0));
+    if (safe >= 1_000_000) {
+      return `${(safe / 1_000_000).toFixed(safe >= 10_000_000 ? 0 : 1).replace(/\.0$/, '')}M`;
+    }
+    if (safe >= 1_000) {
+      return `${(safe / 1_000).toFixed(safe >= 10_000 ? 0 : 1).replace(/\.0$/, '')}K`;
+    }
+    return String(safe);
+  };
+
+  // Build grid items strictly from real posts and reels, ranked highest view count first
   const realGridItems = [
-    ...posts.map((p) => ({
-      id: p.id,
-      type: 'post' as const,
-      mediaUrl: p.images[0],
-      location: p.location || { name: 'Movixa', lat: 23.7925, lng: 90.4078 },
-      creator: p.username,
-      title: p.caption,
-      likes: p.likesCount,
-      comments: p.commentsCount,
-      rawPost: p,
-      rawReel: undefined as Reel | undefined,
-    })),
     ...reels.map((r) => ({
       id: r.id,
       type: 'reel' as const,
@@ -145,12 +226,32 @@ export const ExploreAndMap: React.FC<ExploreAndMapProps> = ({
       title: r.caption,
       likes: r.likesCount,
       comments: r.commentsCount,
+      views: r.viewsCount || 0,
+      hasMultipleImages: false,
       rawPost: undefined as Post | undefined,
       rawReel: r,
     })),
-  ];
+    ...posts.map((p) => ({
+      id: p.id,
+      type: 'post' as const,
+      mediaUrl: p.images[0],
+      location: p.location || { name: 'Movixa', lat: 23.7925, lng: 90.4078 },
+      creator: p.username,
+      title: p.caption,
+      likes: p.likesCount,
+      comments: p.commentsCount,
+      views: 0,
+      hasMultipleImages: p.images.length > 1,
+      rawPost: p,
+      rawReel: undefined as Reel | undefined,
+    })),
+  ].sort((a, b) => {
+    if (b.views !== a.views) return b.views - a.views;
+    if (a.type !== b.type) return a.type === 'reel' ? -1 : 1;
+    return b.likes - a.likes;
+  });
 
-  // Filter items by search query
+  // Filter items by search query (still keeps all available items when search is empty)
   const filteredGridItems = realGridItems.filter((item) => {
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
@@ -171,149 +272,244 @@ export const ExploreAndMap: React.FC<ExploreAndMapProps> = ({
 
   return (
     <div className="w-full min-h-full bg-black pb-12 text-white">
-      {/* SEARCH & TOGGLE HEADER */}
-      <div className="sticky top-0 z-30 bg-black/90 backdrop-blur-md border-b border-zinc-800/80 px-4 py-3 space-y-3">
-        <div className="flex items-center gap-3 max-w-4xl mx-auto">
-          {/* Search Input */}
+      {/* CLEAN INSTAGRAM-STYLE SEARCH BAR ONLY (No extra top header, no Grid/Map toggles, no category chips) */}
+      <div className="sticky top-0 z-30 bg-black/95 backdrop-blur-md px-3 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5">
+        <div className="flex items-center gap-2 max-w-4xl mx-auto">
+          {viewMode === 'map' && (
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              aria-label="Back to Explore"
+              className="p-2 -ml-1 rounded-full text-zinc-200 hover:text-white hover:bg-zinc-900 shrink-0 transition-colors"
+            >
+              <ArrowLeft size={20} />
+            </button>
+          )}
           <div className="relative flex-1">
             <Search
-              size={18}
-              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400"
+              size={16}
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none"
             />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search people, vibes, tags, or places on map..."
-              className="w-full bg-zinc-900 border border-zinc-700/80 rounded-xl pl-10 pr-4 py-2 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500 transition-colors"
+              placeholder="Search people..."
+              aria-label="Search people"
+              className="w-full bg-[#262626] border border-zinc-800/80 rounded-xl pl-10 pr-9 py-2 text-sm text-white placeholder-zinc-400 focus:outline-none focus:border-zinc-600 transition-colors"
             />
             {searchQuery && (
               <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setDebouncedQuery('');
+                  setRemoteProfiles([]);
+                  setHasResolvedQuery('');
+                }}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-700 transition-colors"
               >
                 <X size={15} />
               </button>
             )}
           </div>
-
-          {/* View Mode Toggle: Grid vs Map */}
-          <div className="flex items-center bg-zinc-900 border border-zinc-700/80 p-1 rounded-xl">
-            <button
-              onClick={() => setViewMode('grid')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                viewMode === 'grid'
-                  ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-sm'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              <Grid size={14} />
-              <span>Grid</span>
-            </button>
-
-            <button
-              onClick={() => setViewMode('map')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                viewMode === 'map'
-                  ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-sm'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              <MapIcon size={14} />
-              <span>Map 📍</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Categories Bar */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar max-w-4xl mx-auto py-0.5">
-          {exploreCategories.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => setSelectedCategory(cat)}
-              className={`px-3.5 py-1 rounded-full text-xs font-medium whitespace-nowrap border transition-all ${
-                selectedCategory === cat
-                  ? 'bg-white text-black border-white'
-                  : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:border-zinc-600 hover:text-zinc-200'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
         </div>
       </div>
 
-      {/* CONTENT VIEW: GRID OR GOOGLE MAPS */}
+      {/* CONTENT VIEW: EDGE-TO-EDGE 3-COLUMN EXPLORE GRID OR LOCATION MAP */}
       {viewMode === 'grid' ? (
-        /* EXPLORE GRID VIEW */
-        <div className="max-w-4xl mx-auto px-2 pt-3">
-          {filteredGridItems.length === 0 ? (
-            <div className="py-20 px-6 text-center space-y-2">
-              <div className="w-12 h-12 mx-auto rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400">
-                <Search size={20} />
+        /* EXPLORE 3-COLUMN EDGE-TO-EDGE GRID & LIVE ACCOUNT SEARCH VIEW */
+        <div className="max-w-4xl mx-auto space-y-2.5">
+          {/* LIVE ACCOUNT / PROFILE RESULTS (Always visible while typing) */}
+          {isTyping && (
+            <div className="px-3 pt-2 space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Accounts
+                </h3>
+                {isWaitingForResults && (
+                  <span className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    <Loader2 size={12} className="animate-spin" />
+                    <span>Searching...</span>
+                  </span>
+                )}
               </div>
-              <p className="text-sm font-semibold text-white">Nothing to explore yet</p>
-              <p className="text-xs text-zinc-500 max-w-xs mx-auto leading-relaxed">
-                {searchQuery.trim()
-                  ? 'No posts or Reels match your search.'
-                  : 'Real posts and Reels shared on Movixa will appear here.'}
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-3 gap-1 md:gap-2 auto-rows-[130px] md:auto-rows-[220px]">
-              {filteredGridItems.map((item, idx) => {
-                const isLarge = idx % 7 === 1;
-                return (
-                  <div
-                    key={item.id}
-                    onClick={() => {
-                      if (item.rawReel) onOpenReel(item.rawReel);
-                      else if (item.rawPost) onOpenPost(item.rawPost);
-                    }}
-                    className={`group relative overflow-hidden bg-zinc-900 cursor-pointer rounded-sm ${
-                      isLarge ? 'col-span-2 row-span-2' : 'col-span-1 row-span-1'
-                    }`}
-                  >
-                    <img
-                      src={item.mediaUrl}
-                      alt={item.title}
-                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                    />
 
-                    {/* Top-Right Badge: Reel or Map Pin */}
-                    <div className="absolute top-2 right-2 text-white drop-shadow-md z-10">
-                      {item.type === 'reel' ? (
-                        <div className="flex items-center gap-1 bg-black/50 backdrop-blur-sm px-1.5 py-0.5 rounded text-[11px]">
-                          <Play size={11} className="fill-white" />
-                          <span>Reel</span>
+              {matchedProfiles.length > 0 ? (
+                <div className="divide-y divide-zinc-900 rounded-2xl bg-zinc-950 border border-zinc-800/80 overflow-hidden">
+                  {matchedProfiles.map((account) => {
+                    const isSelf =
+                      currentUser &&
+                      (account.id === currentUser.id ||
+                        account.username.toLowerCase() === currentUser.username.toLowerCase());
+                    const isFollowing = Boolean(followingIds?.has(account.id));
+                    return (
+                      <div
+                        key={account.id}
+                        onClick={() => onOpenUserProfile?.(account)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onOpenUserProfile?.(account);
+                          }
+                        }}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-zinc-900/80 active:bg-zinc-900 cursor-pointer transition-colors"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <img
+                            src={account.avatar}
+                            alt={account.username}
+                            className="w-11 h-11 rounded-full object-cover border border-zinc-700 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-sm font-semibold text-white truncate">
+                                {account.username}
+                              </span>
+                              {account.verified && (
+                                <span className="w-3.5 h-3.5 rounded-full bg-blue-500 text-white text-[9px] font-bold flex items-center justify-center shrink-0">
+                                  ✓
+                                </span>
+                              )}
+                              {isSelf && (
+                                <span className="text-[11px] text-zinc-400 font-medium shrink-0">
+                                  · You
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-zinc-400 truncate">
+                              {account.name || account.username}
+                            </p>
+                          </div>
                         </div>
-                      ) : (
-                        <div className="bg-black/50 backdrop-blur-sm p-1 rounded-full text-pink-400">
-                          <MapPin size={12} />
-                        </div>
+
+                        {!isSelf && onToggleFollow && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleFollow(account.id);
+                            }}
+                            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold shrink-0 transition-colors ${
+                              isFollowing
+                                ? 'bg-zinc-800 text-white hover:bg-zinc-700'
+                                : 'bg-blue-500 text-white hover:bg-blue-600'
+                            }`}
+                          >
+                            {isFollowing ? 'Following' : 'Follow'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : !isWaitingForResults ? (
+                <div className="py-10 px-6 text-center rounded-2xl bg-zinc-950 border border-zinc-800/80 space-y-2">
+                  <div className="w-12 h-12 mx-auto rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400">
+                    <UserX size={20} />
+                  </div>
+                  <p className="text-sm font-semibold text-white">
+                    No profile or account exists with this name.
+                  </p>
+                  <p className="text-xs text-zinc-500 max-w-xs mx-auto leading-relaxed">
+                    Try checking the spelling or searching another username.
+                  </p>
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          {/* MATCHING POSTS & REELS SECTION */}
+          {isTyping && filteredGridItems.length > 0 && (
+            <div className="px-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-2">
+                Posts &amp; Reels
+              </h3>
+            </div>
+          )}
+
+          {filteredGridItems.length === 0 ? (
+            !isTyping ? (
+              <div className="py-20 px-6 text-center space-y-2">
+                <div className="w-12 h-12 mx-auto rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400">
+                  <Search size={20} />
+                </div>
+                <p className="text-sm font-semibold text-white">Nothing to explore yet</p>
+                <p className="text-xs text-zinc-500 max-w-xs mx-auto leading-relaxed">
+                  Real posts and Reels shared on Movixa will appear here.
+                </p>
+              </div>
+            ) : null
+          ) : (
+            <div className="grid grid-cols-3 gap-[2px] bg-black">
+              {filteredGridItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    if (item.rawReel) onOpenReel(item.rawReel);
+                    else if (item.rawPost) onOpenPost(item.rawPost);
+                  }}
+                  aria-label={
+                    item.type === 'reel'
+                      ? `Open Reel by @${item.creator}`
+                      : `Open post by @${item.creator}`
+                  }
+                  className="group relative aspect-[3/4] w-full overflow-hidden bg-zinc-950 cursor-pointer text-left focus:outline-none"
+                >
+                  <img
+                    src={item.mediaUrl}
+                    alt={item.rawPost?.altText || item.title || item.creator}
+                    loading="lazy"
+                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    style={getCropMediaStyle(
+                      item.rawPost?.cropTransform,
+                      item.rawPost?.filterStyle
+                    )}
+                  />
+
+                  {/* Subtle bottom scrim for crisp view count readability */}
+                  {item.type === 'reel' && (
+                    <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 via-black/25 to-transparent pointer-events-none" />
+                  )}
+
+                  {/* Top-Right Indicator: Reel Play or Multi-image Carousel */}
+                  <div className="absolute top-2 right-2 text-white drop-shadow-md z-10 pointer-events-none">
+                    {item.type === 'reel' ? (
+                      <Play size={16} className="fill-white text-white drop-shadow" />
+                    ) : item.hasMultipleImages ? (
+                      <Copy size={15} className="text-white drop-shadow" />
+                    ) : null}
+                  </div>
+
+                  {/* Bottom-Left View Count on Video / Reel tiles */}
+                  {item.type === 'reel' && (
+                    <div className="absolute bottom-1.5 left-1.5 z-10 flex items-center gap-1 text-white text-[11px] font-semibold drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] pointer-events-none">
+                      <Eye size={12} className="text-white shrink-0" />
+                      <span>{formatCompactViews(item.views)}</span>
+                    </div>
+                  )}
+
+                  {/* Dark hover overlay respecting hideLikeCount & commentsDisabled */}
+                  <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3.5 text-white font-semibold text-xs pointer-events-none">
+                    <div className="flex items-center gap-1">
+                      <Heart size={16} className="fill-white" />
+                      {!item.rawPost?.hideLikeCount && (
+                        <span>{item.likes.toLocaleString()}</span>
                       )}
                     </div>
-
-                    {/* Location badge on bottom */}
-                    <div className="absolute bottom-1.5 left-2 z-10 max-w-[85%] truncate text-[10px] text-zinc-300 drop-shadow flex items-center gap-1">
-                      <MapPin size={10} className="text-pink-400 shrink-0" />
-                      <span className="truncate">{item.location.name}</span>
-                    </div>
-
-                    {/* Dark hover overlay with real likes & comments */}
-                    <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-4 text-white font-semibold text-sm">
-                      <div className="flex items-center gap-1.5">
-                        <Heart size={18} className="fill-white" />
-                        <span>{item.likes.toLocaleString()}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <MessageCircle size={18} className="fill-white" />
+                    {!item.rawPost?.commentsDisabled && (
+                      <div className="flex items-center gap-1">
+                        <MessageCircle size={16} className="fill-white" />
                         <span>{item.comments.toLocaleString()}</span>
                       </div>
-                    </div>
+                    )}
                   </div>
-                );
-              })}
+                </button>
+              ))}
             </div>
           )}
         </div>

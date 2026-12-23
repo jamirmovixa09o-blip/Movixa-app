@@ -1,4 +1,9 @@
 import { Conversation, DirectMessage, Post, Reel, TodayVibeStory } from '../types';
+import {
+  isStoryExpired,
+  resolvePostCreatedAt,
+  resolveStoryCreatedAt,
+} from './postTimestamp';
 
 const FAKE_USER_IDS = new Set([
   'current_user',
@@ -221,16 +226,47 @@ export function loadPersistedUserContent(userId: string): PersistedUserContent {
     const raw = localStorage.getItem(getContentKey(userId));
     if (!raw) return { stories: [], posts: [], reels: [] };
     const parsed = JSON.parse(raw) as Partial<PersistedUserContent>;
-    const stories = Array.isArray(parsed?.stories)
-      ? parsed.stories.filter((s) => s && !isFakeAccountId(s.userId) && !isFakeUsername(s.username))
-      : [];
+    let migrated = false;
+    const nowMs = Date.now();
+    const rawStories = Array.isArray(parsed?.stories) ? parsed.stories : [];
+    const stories: TodayVibeStory[] = [];
+    for (const s of rawStories) {
+      if (!s || isFakeAccountId(s.userId) || isFakeUsername(s.username)) {
+        migrated = true;
+        continue;
+      }
+      const resolvedStoryCreatedAt = resolveStoryCreatedAt(s);
+      const normalized =
+        s.createdAt !== resolvedStoryCreatedAt
+          ? { ...s, createdAt: resolvedStoryCreatedAt }
+          : s;
+      if (s.createdAt !== resolvedStoryCreatedAt) migrated = true;
+      if (isStoryExpired(normalized, nowMs)) {
+        migrated = true;
+        continue;
+      }
+      stories.push(normalized);
+    }
     const posts = Array.isArray(parsed?.posts)
-      ? parsed.posts.filter((p) => p && !isFakeAccountId(p.userId) && !isFakeUsername(p.username))
+      ? parsed.posts
+          .filter((p) => p && !isFakeAccountId(p.userId) && !isFakeUsername(p.username))
+          .map((p) => {
+            const resolvedCreatedAt = resolvePostCreatedAt(p);
+            if (p.createdAt !== resolvedCreatedAt) {
+              migrated = true;
+              return { ...p, createdAt: resolvedCreatedAt };
+            }
+            return p;
+          })
       : [];
     const reels = Array.isArray(parsed?.reels)
       ? parsed.reels.filter((r) => r && !isFakeAccountId(r.userId) && !isFakeUsername(r.username))
       : [];
-    return { stories, posts, reels };
+    const content = { stories, posts, reels };
+    if (migrated) {
+      savePersistedUserContent(userId, content);
+    }
+    return content;
   } catch {
     return { stories: [], posts: [], reels: [] };
   }

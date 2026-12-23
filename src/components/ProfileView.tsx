@@ -23,6 +23,7 @@ import { User, Post, Reel, HighlightItem } from '../types';
 import { FollowersListModal } from './FollowersListModal';
 import { SettingsAndActivity, SettingsDetailId } from './SettingsAndActivity';
 import { useBackHandler } from '../utils/backNavigation';
+import { getCropMediaStyle } from '../utils/cropTransform';
 
 interface ProfileViewProps {
   currentUser: User;
@@ -148,8 +149,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     showToast('Profile link copied to clipboard');
   };
 
+  const autoDefaultBio = `New on Movixa | ${currentUser.name}`.trim().toLowerCase();
+  const displayBio =
+    currentUser.bio && currentUser.bio.trim().toLowerCase() === autoDefaultBio
+      ? 'New on Movixa |'
+      : currentUser.bio;
+
   return (
-    <div className="w-full px-3 py-1 text-white select-none pb-12">
+    <div className="w-full px-3 pt-0 text-white select-none pb-12">
       {/* Inline Toast Notification (replaces window.alert) */}
       {toast && (
         <div className="mb-2 px-3 py-2 rounded-xl bg-pink-500/20 border border-pink-500/40 text-pink-200 text-xs flex items-center gap-2 animate-in fade-in duration-150">
@@ -159,7 +166,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       )}
 
       {/* TOP BAR: "+" LEFT, USERNAME DROPDOWN CENTER, MENU RIGHT */}
-      <div className="flex items-center justify-between py-2.5 border-b border-zinc-900 mb-3">
+      <div className="flex items-center justify-between pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 border-b border-zinc-900 mb-3">
         <button
           type="button"
           onClick={() => setShowCreateSheet(true)}
@@ -227,70 +234,76 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             )}
           </button>
 
-          {/* Stats: Posts, Followers, Following */}
-          <div className="flex-1 flex items-center justify-around text-center">
-            <div>
-              <p className="font-bold text-base text-white">{myPosts.length}</p>
-              <p className="text-xs text-zinc-400">posts</p>
+          {/* Display Name Above Stats + Stats Row */}
+          <div className="flex-1 min-w-0 flex flex-col gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <p className="font-bold text-sm text-white truncate">{currentUser.name}</p>
+              {isAccountPrivate && (
+                <span className="text-[10px] bg-zinc-900 text-zinc-400 px-1.5 py-0.5 rounded-full border border-zinc-800 shrink-0">
+                  Private
+                </span>
+              )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => handleOpenFollowModal('followers')}
-              className="hover:opacity-75 active:scale-95 transition-all text-center"
-            >
-              <p className="font-bold text-base text-white">
-                {followersList.length.toLocaleString()}
-              </p>
-              <p className="text-xs text-zinc-400">followers</p>
-            </button>
+            {/* Stats: Posts, Followers, Following */}
+            <div className="grid grid-cols-3 gap-2 items-center text-left">
+              <div>
+                <p className="font-bold text-base text-white leading-tight">{myPosts.length}</p>
+                <p className="text-xs text-zinc-400">posts</p>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => handleOpenFollowModal('following')}
-              className="hover:opacity-75 active:scale-95 transition-all text-center"
-            >
-              <p className="font-bold text-base text-white">
-                {followingList.length.toLocaleString()}
-              </p>
-              <p className="text-xs text-zinc-400">following</p>
-            </button>
+              <button
+                type="button"
+                onClick={() => handleOpenFollowModal('followers')}
+                className="hover:opacity-75 active:scale-95 transition-all text-left"
+              >
+                <p className="font-bold text-base text-white leading-tight">
+                  {followersList.length.toLocaleString()}
+                </p>
+                <p className="text-xs text-zinc-400">followers</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleOpenFollowModal('following')}
+                className="hover:opacity-75 active:scale-95 transition-all text-left"
+              >
+                <p className="font-bold text-base text-white leading-tight">
+                  {followingList.length.toLocaleString()}
+                </p>
+                <p className="text-xs text-zinc-400">following</p>
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* Name, Bio, Link, Vibe */}
-        <div className="space-y-1 text-xs">
-          <div className="flex items-center gap-1.5">
-            <p className="font-bold text-sm text-white">{currentUser.name}</p>
-            {isAccountPrivate && (
-              <span className="text-[10px] bg-zinc-900 text-zinc-400 px-1.5 py-0.5 rounded-full border border-zinc-800">
-                Private
-              </span>
+        {/* Bio, Link, Vibe (Display name sits above the stats row) */}
+        {(displayBio || currentUser.website || currentUser.todayVibeStatus) && (
+          <div className="space-y-1 text-xs">
+            {displayBio && (
+              <p className="text-zinc-200 whitespace-pre-line leading-relaxed">{displayBio}</p>
+            )}
+            {currentUser.website && (
+              <a
+                href={currentUser.website}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-pink-400 hover:underline font-medium"
+              >
+                <LinkIcon size={11} />
+                <span>{currentUser.website.replace(/^https?:\/\//i, '')}</span>
+              </a>
+            )}
+            {currentUser.todayVibeStatus && (
+              <div className="pt-1">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-zinc-900 border border-zinc-800 text-zinc-200 text-[11px] font-medium rounded-full">
+                  <Sparkles size={11} className="text-pink-400" />
+                  <span>{currentUser.todayVibeStatus}</span>
+                </span>
+              </div>
             )}
           </div>
-          {currentUser.bio && (
-            <p className="text-zinc-200 whitespace-pre-line leading-relaxed">{currentUser.bio}</p>
-          )}
-          {currentUser.website && (
-            <a
-              href={currentUser.website}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-pink-400 hover:underline font-medium"
-            >
-              <LinkIcon size={11} />
-              <span>{currentUser.website.replace(/^https?:\/\//i, '')}</span>
-            </a>
-          )}
-          {currentUser.todayVibeStatus && (
-            <div className="pt-1">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-zinc-900 border border-zinc-800 text-zinc-200 text-[11px] font-medium rounded-full">
-                <Sparkles size={11} className="text-pink-400" />
-                <span>{currentUser.todayVibeStatus}</span>
-              </span>
-            </div>
-          )}
-        </div>
+        )}
 
         {/* Compact Professional Dashboard Card */}
         <button
@@ -450,8 +463,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 >
                   <img
                     src={post.images[0]}
-                    alt={post.caption}
+                    alt={post.altText || post.caption}
                     className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
                   />
                   {post.images.length > 1 && (
                     <div className="absolute top-1.5 right-1.5 text-white drop-shadow">
@@ -493,8 +507,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   >
                     <img
                       src={post.images[0]}
-                      alt={post.caption}
+                      alt={post.altText || post.caption}
                       className="w-full h-full object-cover"
+                      style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
                     />
                     <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/70 flex items-center justify-center">
                       <Crown size={11} className="text-amber-400" />

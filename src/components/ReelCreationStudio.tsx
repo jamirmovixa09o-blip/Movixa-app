@@ -36,6 +36,13 @@ import { musicTrackLibrary, MusicTrackItem, popularLocations } from '../data/moc
 import { StoryMusicPickerModal } from './StoryMusicPickerModal';
 import { useBackHandler } from '../utils/backNavigation';
 import { audioFocusManager } from '../utils/audioFocusManager';
+import {
+  CameraErrorDiagnosis,
+  diagnoseCameraError,
+  getSettingsGuidanceText,
+  openSafeCameraStream,
+  queryBrowserPermissionStatus,
+} from '../utils/movixaPermissions';
 import confetti from 'canvas-confetti';
 
 interface ReelCreationStudioProps {
@@ -117,6 +124,8 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
 
   // Camera Recording States
   const [isCameraActive, setIsCameraActive] = useState(false);
+  const [cameraDiagnosis, setCameraDiagnosis] = useState<CameraErrorDiagnosis | null>(null);
+  const [showCameraSettingsHelp, setShowCameraSettingsHelp] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [countdown, setCountdown] = useState<number | null>(null);
@@ -269,24 +278,48 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
     };
   }, [isPlaying, isMuted, selectedMusic, musicVolume, showMusicModal, stopStudioAudio]);
 
-  // Handle Camera initialization
+  // Handle Camera initialization (never locks on stale permissions.query denied state)
   const startCamera = async () => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    setCameraDiagnosis(null);
+    setShowCameraSettingsHelp(false);
+    void queryBrowserPermissionStatus('camera');
+
     try {
+      const stream = await openSafeCameraStream('user', true);
+      mediaStreamRef.current = stream;
       setIsCameraActive(true);
-      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user' },
-          audio: true,
-        });
-        mediaStreamRef.current = stream;
+      requestAnimationFrame(() => {
         if (cameraVideoRef.current) {
           cameraVideoRef.current.srcObject = stream;
+          cameraVideoRef.current.play().catch(() => {});
         }
-      }
-    } catch {
-      // Gracefully fallback
+      });
+    } catch (err) {
+      setIsCameraActive(false);
+      setCameraDiagnosis(diagnoseCameraError(err));
     }
   };
+
+  // Auto-retry when returning from Settings while Reel camera error is visible
+  useEffect(() => {
+    if (!cameraDiagnosis) return;
+    const retry = () => {
+      void startCamera();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') retry();
+    };
+    window.addEventListener('focus', retry);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('focus', retry);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [cameraDiagnosis]);
 
   const stopCamera = () => {
     if (mediaStreamRef.current) {
@@ -294,6 +327,8 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
       mediaStreamRef.current = null;
     }
     setIsCameraActive(false);
+    setCameraDiagnosis(null);
+    setShowCameraSettingsHelp(false);
   };
 
   // Recording Simulation
@@ -560,6 +595,49 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
             className={`w-full h-full object-cover cursor-pointer ${selectedFilter.class}`}
             style={{ filter: `contrast(${100 * speed}%)` }}
           />
+        )}
+
+        {/* Calm camera permission / embedded / unavailable notice */}
+        {cameraDiagnosis && (
+          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 px-6 text-center bg-black/90 backdrop-blur-sm">
+            <div className="w-14 h-14 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400">
+              <Camera size={24} />
+            </div>
+            <p className="text-sm font-semibold text-white">{cameraDiagnosis.title}</p>
+            <p className="text-xs text-zinc-400 max-w-xs leading-relaxed">
+              {cameraDiagnosis.kind === 'denied' && showCameraSettingsHelp
+                ? getSettingsGuidanceText('camera')
+                : cameraDiagnosis.message}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {cameraDiagnosis.kind === 'denied' && (
+                <button
+                  type="button"
+                  onClick={() => setShowCameraSettingsHelp(true)}
+                  className="px-4 py-2 rounded-full bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-semibold"
+                >
+                  Open Settings
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void startCamera()}
+                className="px-4 py-2 rounded-full bg-blue-500 hover:bg-blue-600 text-white text-xs font-bold"
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCameraDiagnosis(null);
+                  setShowCameraSettingsHelp(false);
+                }}
+                className="px-4 py-2 rounded-full bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-semibold"
+              >
+                Continue editing
+              </button>
+            </div>
+          </div>
         )}
 
         {/* Play/Pause Center Indicator */}

@@ -21,9 +21,20 @@ import {
   UserPlus,
   CalendarClock,
   TrendingUp,
+  HeartOff,
+  MessageCircleOff,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { Post, User } from '../types';
 import { audioFocusManager } from '../utils/audioFocusManager';
+import { getCropMediaStyle } from '../utils/cropTransform';
+import { useBackHandler } from '../utils/backNavigation';
+import {
+  formatPostTimestamp,
+  isPostOlderThanWeek,
+  resolvePostCreatedAt,
+} from '../utils/postTimestamp';
 import confetti from 'canvas-confetti';
 
 // Shared mute preference so unmuting/muting one post feels natural across the feed
@@ -85,6 +96,8 @@ interface FeedPostCardProps {
   onShare: (post: Post) => void;
   onSelectLocation?: (location: { name: string; lat: number; lng: number }) => void;
   onAddComment: (postId: string, text: string) => void;
+  onUpdatePost?: (postId: string, patch: Partial<Post>) => void;
+  onDeletePost?: (postId: string) => void;
   isSuspended?: boolean;
 }
 
@@ -97,6 +110,8 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   onShare,
   onSelectLocation,
   onAddComment,
+  onUpdatePost,
+  onDeletePost,
   isSuspended = false,
 }) => {
   const [currentImageIdx, setCurrentImageIdx] = useState(0);
@@ -105,6 +120,9 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   const [commentInput, setCommentInput] = useState('');
   const [lastTap, setLastTap] = useState(0);
   const [showTags, setShowTags] = useState(false);
+  const [showPostMenu, setShowPostMenu] = useState(false);
+  const isPostOwner = post.userId === currentUser.id;
+  useBackHandler(showPostMenu, () => setShowPostMenu(false), 32);
 
   // Audio auto-play + mute/unmute state
   const [isMuted, setIsMuted] = useState(globalPostAudioMuted);
@@ -112,6 +130,26 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   const [isVisible, setIsVisible] = useState(false);
   const cardRef = useRef<HTMLElement | null>(null);
   const postAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Live relative timestamp computed from immutable createdAt ISO timestamp
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    if (isPostOlderThanWeek(post.createdAt, post.id) && (!post.scheduledAt || new Date(post.scheduledAt).getTime() <= Date.now())) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [post.createdAt, post.id, post.scheduledAt]);
+
+  const resolvedCreatedAt = resolvePostCreatedAt(post);
+  const displayTimestamp = formatPostTimestamp(
+    resolvedCreatedAt,
+    nowMs,
+    post.id,
+    post.scheduledAt
+  );
 
   // Real persisted poll vote & reminder subscription
   const [votedOptionId, setVotedOptionId] = useState<string | null>(() =>
@@ -317,7 +355,12 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
                   <Users size={10} />
                 </span>
               )}
-              <span className="text-zinc-500 text-xs font-normal">• {post.timestamp}</span>
+              <span
+                className="text-zinc-500 text-xs font-normal"
+                title={new Date(resolvedCreatedAt).toLocaleString()}
+              >
+                • {displayTimestamp}
+              </span>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
@@ -347,7 +390,12 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           </div>
         </div>
 
-        <button className="text-zinc-400 hover:text-white p-1 shrink-0">
+        <button
+          type="button"
+          onClick={() => setShowPostMenu(true)}
+          className="text-zinc-400 hover:text-white p-1 shrink-0"
+          aria-label="Post options"
+        >
           <MoreHorizontal size={18} />
         </button>
       </div>
@@ -367,14 +415,14 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
             muted
             playsInline
             className="w-full h-full object-cover select-none"
-            style={{ filter: post.filterStyle || undefined }}
+            style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
           />
         ) : (
           <img
             src={post.images[currentImageIdx]}
-            alt={post.caption}
+            alt={post.altText || post.caption}
             className="w-full h-full object-cover select-none"
-            style={{ filter: post.filterStyle || undefined }}
+            style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
           />
         )}
 
@@ -554,14 +602,12 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           </button>
         </div>
 
-        {/* LIKES COUNT (honors hideLikeCount) */}
-        <div className="mt-2.5 font-semibold text-sm text-white">
-          {post.hideLikeCount
-            ? post.isLiked
-              ? `Liked by ${currentUser.username} and others`
-              : 'Likes hidden by author'
-            : `${post.likesCount.toLocaleString()} likes`}
-        </div>
+        {/* LIKES COUNT (completely hidden when hideLikeCount === true; heart button stays active) */}
+        {!post.hideLikeCount && (
+          <div className="mt-2.5 font-semibold text-sm text-white">
+            {post.likesCount.toLocaleString()} {post.likesCount === 1 ? 'like' : 'likes'}
+          </div>
+        )}
 
         {/* CAPTION */}
         {post.caption && (
@@ -751,6 +797,115 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           </>
         )}
       </div>
+
+      {/* POST OPTIONS MENU SHEET (Live hide like/share count, commenting toggle, delete) */}
+      {showPostMenu && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end justify-center"
+          onClick={() => setShowPostMenu(false)}
+        >
+          <div
+            className="w-full max-w-lg bg-zinc-950 border-t border-zinc-800 rounded-t-3xl p-4 pb-[max(env(safe-area-inset-bottom),20px)] space-y-2 animate-in slide-in-from-bottom-6 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-zinc-900">
+              <span className="text-sm font-bold text-white">Post options</span>
+              <button
+                type="button"
+                onClick={() => setShowPostMenu(false)}
+                className="p-1 text-zinc-400 hover:text-white rounded-full hover:bg-zinc-900"
+                aria-label="Close post options"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {isPostOwner && onUpdatePost && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdatePost(post.id, { hideLikeCount: !post.hideLikeCount });
+                    setShowPostMenu(false);
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-zinc-900 text-sm text-white text-left"
+                >
+                  <HeartOff size={18} className="text-zinc-300 shrink-0" />
+                  <span>
+                    {post.hideLikeCount ? 'Unhide like count' : 'Hide like count on this post'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdatePost(post.id, { hideShareCount: !post.hideShareCount });
+                    setShowPostMenu(false);
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-zinc-900 text-sm text-white text-left"
+                >
+                  <Send size={17} className="text-zinc-300 shrink-0 -rotate-12" />
+                  <span>
+                    {post.hideShareCount ? 'Unhide share count' : 'Hide share count on this post'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdatePost(post.id, { commentsDisabled: !post.commentsDisabled });
+                    setShowPostMenu(false);
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-zinc-900 text-sm text-white text-left"
+                >
+                  <MessageCircleOff size={18} className="text-zinc-300 shrink-0" />
+                  <span>
+                    {post.commentsDisabled ? 'Turn on commenting' : 'Turn off commenting'}
+                  </span>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                onSave(post.id);
+                setShowPostMenu(false);
+              }}
+              className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-zinc-900 text-sm text-white text-left"
+            >
+              <Bookmark size={18} className="text-zinc-300 shrink-0" />
+              <span>{post.isSaved ? 'Remove from saved' : 'Save post'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onShare(post);
+                setShowPostMenu(false);
+              }}
+              className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-zinc-900 text-sm text-white text-left"
+            >
+              <Send size={17} className="text-zinc-300 shrink-0 -rotate-12" />
+              <span>Share post</span>
+            </button>
+
+            {isPostOwner && onDeletePost && (
+              <button
+                type="button"
+                onClick={() => {
+                  onDeletePost(post.id);
+                  setShowPostMenu(false);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-red-950/30 text-sm font-semibold text-red-400 text-left"
+              >
+                <Trash2 size={18} className="shrink-0" />
+                <span>Delete post</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </article>
   );
 };

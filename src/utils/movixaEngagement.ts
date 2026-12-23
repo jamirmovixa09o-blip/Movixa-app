@@ -13,7 +13,8 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { Comment, NotificationItem, Post, Reel, User } from '../types';
+import { Comment, NotificationItem, Post, Reel, TodayVibeStory, User } from '../types';
+import { formatPostTimestamp } from './postTimestamp';
 
 export interface FollowEdge {
   id: string;
@@ -32,7 +33,7 @@ export interface LikeEdge {
 export interface ViewEdge {
   id: string;
   itemId: string;
-  itemType: 'reel' | 'post';
+  itemType: 'reel' | 'post' | 'story';
   viewerAccountId: string;
 }
 
@@ -85,16 +86,12 @@ function formatRelativeTime(ts: unknown): string {
     ms = (ts as { toMillis: () => number }).toMillis();
   } else if (typeof ts === 'number') {
     ms = ts;
+  } else if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    ms = Number.isFinite(parsed) ? parsed : 0;
   }
   if (!ms) return 'Just now';
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return 'Just now';
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
+  return formatPostTimestamp(new Date(ms).toISOString());
 }
 
 function toTimestampMs(ts: unknown): number {
@@ -183,7 +180,8 @@ export function subscribeEngagement(
             views.push({
               id: d.id,
               itemId: data.itemId,
-              itemType: data.itemType === 'post' ? 'post' : 'reel',
+              itemType:
+                data.itemType === 'post' || data.itemType === 'story' ? data.itemType : 'reel',
               viewerAccountId: data.viewerAccountId,
             });
           }
@@ -376,7 +374,7 @@ export async function toggleFollowRelation(
 export async function recordUniqueView(
   viewerAccountId: string,
   itemId: string,
-  itemType: 'reel' | 'post'
+  itemType: 'reel' | 'post' | 'story'
 ): Promise<boolean> {
   const cleanViewer = safeId(viewerAccountId);
   const cleanItem = safeId(itemId);
@@ -415,8 +413,8 @@ export async function recordUniqueView(
  */
 export async function toggleLikeRelation(
   actor: User,
-  item: Post | Reel,
-  itemType: 'post' | 'reel'
+  item: Post | Reel | TodayVibeStory,
+  itemType: 'post' | 'reel' | 'story'
 ): Promise<{ isLiked: boolean }> {
   const userId = safeId(actor.id);
   const itemId = safeId(item.id);
@@ -427,6 +425,8 @@ export async function toggleLikeRelation(
   const mediaUrl =
     itemType === 'reel'
       ? safeUrl((item as Reel).posterUrl)
+      : itemType === 'story'
+      ? safeUrl((item as TodayVibeStory).mediaUrl)
       : safeUrl((item as Post).images[0]);
 
   try {

@@ -19,10 +19,12 @@ import {
   Eye,
   EyeOff,
   Check,
+  ArrowLeft,
 } from 'lucide-react';
 import { Reel, User } from '../types';
 import { useBackHandler } from '../utils/backNavigation';
 import { audioFocusManager } from '../utils/audioFocusManager';
+import { getCropMediaStyle } from '../utils/cropTransform';
 import confetti from 'canvas-confetti';
 
 interface ReelsViewerProps {
@@ -40,6 +42,8 @@ interface ReelsViewerProps {
   onOpenUserProfile?: (user: { id: string; username: string; name: string; avatar: string; verified?: boolean }) => void;
   onDeleteReel?: (reelId: string) => void;
   isSuspended?: boolean;
+  initialReelId?: string;
+  onBack?: () => void;
 }
 
 export const ReelsViewer: React.FC<ReelsViewerProps> = ({
@@ -57,6 +61,8 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   onOpenUserProfile,
   onDeleteReel,
   isSuspended = false,
+  initialReelId,
+  onBack,
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
@@ -64,7 +70,56 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   const [activeThreeDotReel, setActiveThreeDotReel] = useState<Reel | null>(null);
   const [actionNotice, setActionNotice] = useState('');
   const [showHeartPop, setShowHeartPop] = useState(false);
+  const [hiddenReelIds, setHiddenReelIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(`movixa_reel_prefs_v1_${currentUser.id}`);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed?.hidden) ? parsed.hidden : [];
+    } catch {
+      return [];
+    }
+  });
+  const [reportedReelIds, setReportedReelIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(`movixa_reel_prefs_v1_${currentUser.id}`);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed?.reported) ? parsed.reported : [];
+    } catch {
+      return [];
+    }
+  });
   const sessionViewedRef = useRef<Set<string>>(new Set());
+
+  const saveReelPrefs = React.useCallback(
+    (hidden: string[], reported: string[]) => {
+      try {
+        localStorage.setItem(
+          `movixa_reel_prefs_v1_${currentUser.id}`,
+          JSON.stringify({ hidden, reported })
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [currentUser.id]
+  );
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(`movixa_reel_prefs_v1_${currentUser.id}`);
+      const parsed = raw ? JSON.parse(raw) : null;
+      setHiddenReelIds(Array.isArray(parsed?.hidden) ? parsed.hidden : []);
+      setReportedReelIds(Array.isArray(parsed?.reported) ? parsed.reported : []);
+    } catch {
+      setHiddenReelIds([]);
+      setReportedReelIds([]);
+    }
+  }, [currentUser.id]);
+
+  const visibleReels = React.useMemo(
+    () => reels.filter((r) => !hiddenReelIds.includes(r.id)),
+    [reels, hiddenReelIds]
+  );
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
@@ -72,7 +127,26 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const musicIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const activeReel = reels[activeIndex] || reels[0];
+  const safeActiveIndex = Math.min(activeIndex, Math.max(0, visibleReels.length - 1));
+  const activeReel = visibleReels[safeActiveIndex] || visibleReels[0];
+  const appliedInitialReelRef = useRef<string | undefined>(undefined);
+
+  // When launched from Explore grid, jump directly to the tapped Reel
+  useEffect(() => {
+    if (!initialReelId || appliedInitialReelRef.current === initialReelId) return;
+    const idx = visibleReels.findIndex((r) => r.id === initialReelId);
+    if (idx === -1) return;
+    appliedInitialReelRef.current = initialReelId;
+    setActiveIndex(idx);
+    requestAnimationFrame(() => {
+      if (containerRef.current) {
+        const h = containerRef.current.clientHeight;
+        if (h > 0) {
+          containerRef.current.scrollTo({ top: idx * h, behavior: 'auto' });
+        }
+      }
+    });
+  }, [initialReelId, visibleReels]);
 
   useBackHandler(activeThreeDotReel !== null, () => setActiveThreeDotReel(null), 30);
 
@@ -231,13 +305,13 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     });
 
     if (!isSuspended) {
-      const current = reels[activeIndex];
+      const current = visibleReels[safeActiveIndex];
       if (current && onViewReel && !sessionViewedRef.current.has(current.id)) {
         sessionViewedRef.current.add(current.id);
         onViewReel(current.id);
       }
     }
-  }, [activeIndex, isSuspended, isPlaying, isMuted, reels, onViewReel]);
+  }, [safeActiveIndex, activeIndex, isSuspended, isPlaying, isMuted, visibleReels, onViewReel]);
 
   // Reset playing state on reel swipe
   useEffect(() => {
@@ -253,7 +327,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     if (height > 0) {
       const scrollPos = containerRef.current.scrollTop;
       const newIndex = Math.round(scrollPos / height);
-      if (newIndex !== activeIndex && newIndex >= 0 && newIndex < reels.length) {
+      if (newIndex !== activeIndex && newIndex >= 0 && newIndex < visibleReels.length) {
         setActiveIndex(newIndex);
       }
     }
@@ -329,23 +403,41 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     onToggleFollow(targetUserId);
   };
 
-  if (reels.length === 0) {
+  if (visibleReels.length === 0) {
     return (
       <div className="w-full h-full bg-black flex flex-col items-center justify-center px-6 text-center space-y-3 select-none">
         <div className="w-14 h-14 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-pink-400">
           <Camera size={24} />
         </div>
-        <h3 className="text-base font-bold text-white">No Reels yet</h3>
+        <h3 className="text-base font-bold text-white">
+          {reels.length > 0 ? 'All current Reels are hidden' : 'No Reels yet'}
+        </h3>
         <p className="text-xs text-zinc-400 max-w-xs leading-relaxed">
-          Create your first vertical video Reel with music and effects.
+          {reels.length > 0
+            ? 'You marked the available Reels as Not Interested. Reset preferences or create a new Reel.'
+            : 'Create your first vertical video Reel with music and effects.'}
         </p>
-        <button
-          type="button"
-          onClick={onCreateReel}
-          className="px-4 py-2 bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white text-xs font-semibold rounded-xl shadow transition-all"
-        >
-          Create Reel
-        </button>
+        <div className="flex items-center gap-2">
+          {reels.length > 0 && hiddenReelIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setHiddenReelIds([]);
+                saveReelPrefs([], reportedReelIds);
+              }}
+              className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-semibold rounded-xl transition-all"
+            >
+              Show hidden Reels
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onCreateReel}
+            className="px-4 py-2 bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white text-xs font-semibold rounded-xl shadow transition-all"
+          >
+            Create Reel
+          </button>
+        </div>
       </div>
     );
   }
@@ -355,8 +447,8 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
       {/* QUICK VERTICAL NAVIGATION BUTTONS */}
       <div className="flex flex-col gap-2 absolute right-3 top-4 z-40">
         <button
-          onClick={() => scrollToReel(activeIndex - 1)}
-          disabled={activeIndex === 0}
+          onClick={() => scrollToReel(safeActiveIndex - 1)}
+          disabled={safeActiveIndex === 0}
           className="p-1.5 bg-black/60 hover:bg-black/80 text-white rounded-full transition-all disabled:opacity-20 disabled:pointer-events-none backdrop-blur-md border border-white/10"
           title="Previous Reel"
         >
@@ -364,8 +456,8 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
         </button>
 
         <button
-          onClick={() => scrollToReel(activeIndex + 1)}
-          disabled={activeIndex === reels.length - 1}
+          onClick={() => scrollToReel(safeActiveIndex + 1)}
+          disabled={safeActiveIndex === visibleReels.length - 1}
           className="p-1.5 bg-black/60 hover:bg-black/80 text-white rounded-full transition-all disabled:opacity-20 disabled:pointer-events-none backdrop-blur-md border border-white/10"
           title="Next Reel"
         >
@@ -379,8 +471,8 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
         onScroll={handleScroll}
         className="w-full h-full overflow-y-scroll snap-y snap-mandatory no-scrollbar relative"
       >
-        {reels.map((reel, index) => {
-          const isActive = index === activeIndex;
+        {visibleReels.map((reel, index) => {
+          const isActive = index === safeActiveIndex;
 
           return (
             <div
@@ -400,6 +492,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                 muted={isMuted || isSuspended || !isActive}
                 onClick={() => handleVideoTap(index, reel)}
                 onDoubleClick={() => handleLike(reel)}
+                style={getCropMediaStyle(reel.cropTransform)}
                 className="absolute inset-0 w-full h-full object-cover cursor-pointer"
               />
 
@@ -425,11 +518,27 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                 </div>
               )}
 
-              {/* TOP HEADER OVERLAY (Reels Tag & Camera & Audio Mute) */}
-              <div className="relative z-20 p-4 flex items-center justify-between pointer-events-auto">
-                <span className="font-bold text-white text-base tracking-wide flex items-center gap-1.5 drop-shadow">
-                  Reels
-                </span>
+              {/* TOP HEADER OVERLAY (Back button when opened from Explore, Reels Tag & Camera & Audio Mute) */}
+              <div className="relative z-20 p-4 pt-[max(env(safe-area-inset-top),14px)] flex items-center justify-between pointer-events-auto">
+                <div className="flex items-center gap-2">
+                  {onBack && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        hardStopAllReelsMedia();
+                        onBack();
+                      }}
+                      aria-label="Back to Explore"
+                      className="p-1.5 rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md border border-white/10 text-white active:scale-95 transition-all"
+                    >
+                      <ArrowLeft size={18} />
+                    </button>
+                  )}
+                  <span className="font-bold text-white text-base tracking-wide flex items-center gap-1.5 drop-shadow">
+                    Reels
+                  </span>
+                </div>
 
                 <div className="flex items-center gap-2">
                   {/* Camera icon to upload / create Reel (Identical to Instagram Reels) */}
@@ -683,23 +792,43 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                 </button>
               )}
 
-              {/* Report */}
+              {/* Report (persisted per account) */}
               <button
                 onClick={() => {
-                  setActionNotice('Thank you. Reel reported for review.');
+                  const id = activeThreeDotReel.id;
+                  const alreadyReported = reportedReelIds.includes(id);
+                  if (!alreadyReported) {
+                    const nextReported = [...reportedReelIds, id];
+                    setReportedReelIds(nextReported);
+                    saveReelPrefs(hiddenReelIds, nextReported);
+                    setActionNotice('Reel reported and saved for review.');
+                  } else {
+                    setActionNotice('You already reported this Reel.');
+                  }
                   setTimeout(() => setActionNotice(''), 3000);
                   setActiveThreeDotReel(null);
                 }}
                 className="w-full py-3.5 px-4 flex items-center justify-center gap-2 text-red-400 hover:bg-zinc-800/60 active:bg-zinc-800 transition-colors"
               >
                 <Flag size={18} />
-                <span>Report Reel</span>
+                <span>
+                  {reportedReelIds.includes(activeThreeDotReel.id)
+                    ? 'Reported'
+                    : 'Report Reel'}
+                </span>
               </button>
 
-              {/* Not Interested */}
+              {/* Not Interested (persisted hide per account) */}
               <button
                 onClick={() => {
-                  setActionNotice("We'll tune your feed to show fewer reels like this.");
+                  const id = activeThreeDotReel.id;
+                  if (!hiddenReelIds.includes(id)) {
+                    const nextHidden = [...hiddenReelIds, id];
+                    setHiddenReelIds(nextHidden);
+                    saveReelPrefs(nextHidden, reportedReelIds);
+                  }
+                  setActiveIndex((idx) => Math.max(0, idx - 1));
+                  setActionNotice('Hidden from your Reels feed.');
                   setTimeout(() => setActionNotice(''), 3000);
                   setActiveThreeDotReel(null);
                 }}

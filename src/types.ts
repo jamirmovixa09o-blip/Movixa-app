@@ -1,3 +1,25 @@
+export type NoteAudience = 'mutual_followers' | 'close_friends';
+
+export interface UserNote {
+  id: string;
+  userId: string;
+  text: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video';
+  musicTrackId?: string;
+  musicTrack?: string;
+  musicArtist?: string;
+  musicPreviewUrl?: string;
+  musicCoverUrl?: string;
+  location?: string;
+  gifUrl?: string;
+  gifLabel?: string;
+  gifEmoji?: string;
+  gifBg?: string;
+  audience: NoteAudience;
+  createdAt: string; // immutable ISO timestamp; auto-expires after 24 hours
+}
+
 export interface User {
   id: string;
   username: string;
@@ -11,6 +33,7 @@ export interface User {
   postsCount: number;
   todayVibeStatus?: string; // e.g. "Chilling with coffee ☕"
   statusEmoji?: string;
+  note?: UserNote;
   isFollowing?: boolean;
   isPrivate?: boolean;
 }
@@ -95,6 +118,14 @@ export interface PostProductDetails {
   url?: string;
 }
 
+export interface PostCropTransform {
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  aspectRatio: 'square' | 'portrait' | 'landscape';
+  fitMode: 'fill' | 'fit';
+}
+
 export interface Post {
   id: string;
   userId: string;
@@ -109,6 +140,7 @@ export interface Post {
   isSaved: boolean;
   commentsCount: number;
   sharesCount?: number;
+  createdAt?: string;
   timestamp: string;
   comments: Comment[];
   musicTrackId?: string;
@@ -137,6 +169,8 @@ export interface Post {
   commentsDisabled?: boolean;
   hideLikeCount?: boolean;
   hideShareCount?: boolean;
+  cropTransform?: PostCropTransform;
+  altText?: string;
 }
 
 export interface Reel {
@@ -169,6 +203,7 @@ export interface Reel {
   stickers?: string[];
   privacy?: 'public' | 'close_friends' | 'followers';
   taggedUsers?: string[];
+  cropTransform?: PostCropTransform;
 }
 
 export interface ReelDraft {
@@ -189,22 +224,43 @@ export interface ReelDraft {
   location?: LocationTag;
 }
 
+export type MessageDeliveryStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
+
+export interface UserPresenceState {
+  userId: string;
+  isOnline: boolean;
+  lastActiveAtMs: number;
+}
+
 export interface DirectMessage {
   id: string;
   conversationId: string;
   senderId: string;
+  recipientId?: string;
   text?: string;
   mediaUrl?: string;
   timestamp: string;
   isRead: boolean;
+  status?: MessageDeliveryStatus;
+  deliveredAt?: string | null;
+  seenAt?: string | null;
+  createdAt?: string;
+  createdAtMs?: number;
+  errorMessage?: string;
   reaction?: string;
 }
 
 export interface Conversation {
   id: string;
   participant: User;
+  participantAId?: string;
+  participantBId?: string;
   lastMessage: string;
   lastMessageTimestamp: string;
+  lastSenderId?: string;
+  lastMessageId?: string;
+  lastMessageStatus?: MessageDeliveryStatus;
+  lastMessageAtMs?: number;
   unreadCount: number;
   messages: DirectMessage[];
 }

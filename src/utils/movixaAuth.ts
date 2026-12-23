@@ -1,6 +1,16 @@
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+} from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { User } from '../types';
+import { isFakeAccountId, isFakeUsername } from './movixaMessages';
 
 export interface AuthResult {
   ok: boolean;
@@ -9,6 +19,9 @@ export interface AuthResult {
 }
 
 const ACCOUNTS_COLLECTION = 'accounts';
+const PUBLIC_PROFILES_COLLECTION = 'publicProfiles';
+const KNOWN_ACCOUNTS_STORAGE_KEY = 'movixa_known_accounts_v1';
+const PUBLIC_PROFILE_CACHE_TTL_MS = 30_000;
 const USERNAME_REGEX = /^[a-z0-9._-]{3,30}$/;
 const PBKDF2_ITERATIONS = 120_000;
 const SALT_BYTES = 16;
@@ -161,7 +174,7 @@ export async function signUpAccount(params: {
     username: cleanUser,
     displayName: cleanName.slice(0, 60),
     avatar: DEFAULT_AVATAR,
-    bio: `New on Movixa | ${cleanName.slice(0, 60)}`,
+    bio: 'New on Movixa |',
     salt,
     passwordHash,
     iterations: PBKDF2_ITERATIONS,
@@ -186,9 +199,12 @@ export async function signUpAccount(params: {
     handleFirestoreError(error, OperationType.CREATE, accountPath);
   }
 
+  const createdUser = toAppUser(cleanUser, accountData);
+  void upsertPublicProfile(createdUser);
+
   return {
     ok: true,
-    user: toAppUser(cleanUser, accountData),
+    user: createdUser,
   };
 }
 
@@ -241,9 +257,12 @@ export async function loginAccount(
     return { ok: false, error: 'Invalid username or password. Please try again.' };
   }
 
+  const loggedInUser = toAppUser(cleanUser, data);
+  void upsertPublicProfile(loggedInUser);
+
   return {
     ok: true,
-    user: toAppUser(cleanUser, data),
+    user: loggedInUser,
   };
 }
 
@@ -310,6 +329,7 @@ export function savePersistedSession(user: User): void {
       savedAt: new Date().toISOString(),
     };
     localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+    rememberKnownLocalAccount(payload.user);
   } catch {
     // Ignore storage quota or private-mode errors
   }
@@ -354,4 +374,216 @@ export function clearPersistedSession(): void {
     // Ignore storage errors
   }
 }
+
+let publicProfilesCache: { fetchedAt: number; users: User[] } | null = null;
+
+function sanitizePublicProfileUser(user: User): User | null {
+  const username = normalizeUsername(user.username);
+  if (!username || !USERNAME_REGEX.test(username)) return null;
+  if (isFakeAccountId(user.id) || isFakeUsername(username)) return null;
+  return sanitizeUserForSession({ ...user, id: `acc_${username}`, username });
+}
+
+export function loadKnownLocalAccounts(): User[] {
+  try {
+    const raw = localStorage.getItem(KNOWN_ACCOUNTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const map = new Map<string, User>();
+    parsed.forEach((entry) => {
+      if (!entry || typeof entry !== 'object') return;
+      const clean = sanitizePublicProfileUser(entry as User);
+      if (clean && !map.has(clean.username)) {
+        map.set(clean.username, clean);
+      }
+    });
+    return Array.from(map.values());
+  } catch {
+    return [];
+  }
+}
+
+export function rememberKnownLocalAccount(user: User): void {
+  const clean = sanitizePublicProfileUser(user);
+  if (!clean) return;
+  try {
+    const existing = loadKnownLocalAccounts();
+    const map = new Map<string, User>();
+    existing.forEach((u) => map.set(u.username, u));
+    map.set(clean.username, { ...(map.get(clean.username) || clean), ...clean });
+    const next = Array.from(map.values()).slice(0, 100);
+    localStorage.setItem(KNOWN_ACCOUNTS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Publishes or refreshes the non-sensitive public profile entry in Firestore
+ * so the account is immediately discoverable in live search.
+ */
+export async function upsertPublicProfile(user: User): Promise<void> {
+  const clean = sanitizePublicProfileUser(user);
+  if (!clean) return;
+  rememberKnownLocalAccount(clean);
+
+  const displayName = (clean.name || clean.username).trim().slice(0, 60) || clean.username;
+  const payload = {
+    username: clean.username,
+    displayName,
+    usernameLower: clean.username.toLowerCase(),
+    displayNameLower: displayName.toLowerCase(),
+    avatar: clean.avatar,
+    bio: (clean.bio || '').slice(0, 200),
+    verified: Boolean(clean.verified),
+    todayVibeStatus: (clean.todayVibeStatus || '').slice(0, 120),
+    statusEmoji: (clean.statusEmoji || '').slice(0, 16),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, PUBLIC_PROFILES_COLLECTION, clean.username), payload);
+    publicProfilesCache = null;
+  } catch (error) {
+    console.warn('Public profile sync skipped:', error instanceof Error ? error.message : String(error));
+  }
+}
+
+function compactSearchText(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function scoreProfileMatch(user: User, normalizedQuery: string): number {
+  const q = normalizedQuery;
+  const username = normalizeUsername(user.username);
+  const displayName = (user.name || '').trim().toLowerCase();
+
+  if (username === q) return 0;
+  if (displayName === q) return 1;
+  if (username.startsWith(q)) return 2;
+  if (displayName.startsWith(q)) return 3;
+  if (username.includes(q)) return 4;
+  if (displayName.includes(q)) return 5;
+
+  const qCompact = compactSearchText(q);
+  if (qCompact.length >= 2) {
+    const uCompact = compactSearchText(username);
+    const dCompact = compactSearchText(displayName);
+    if (uCompact.startsWith(qCompact) || dCompact.startsWith(qCompact)) return 5.5;
+    if (uCompact.includes(qCompact) || dCompact.includes(qCompact)) return 6;
+  }
+
+  return -1;
+}
+
+/**
+ * Deduplicates and ranks real user profiles case-insensitively against username
+ * and display name (exact and prefix matches first, then partial substrings).
+ */
+export function filterAndRankProfiles(candidates: User[], rawQuery: string): User[] {
+  const byUsername = new Map<string, User>();
+  candidates.forEach((candidate) => {
+    const clean = sanitizePublicProfileUser(candidate);
+    if (!clean) return;
+    const prev = byUsername.get(clean.username);
+    if (!prev) {
+      byUsername.set(clean.username, clean);
+    } else {
+      // Prefer richer displayName/bio/avatar when merging sources
+      const betterName =
+        prev.name === prev.username && clean.name !== clean.username ? clean.name : prev.name;
+      byUsername.set(clean.username, {
+        ...prev,
+        ...clean,
+        name: betterName || clean.name,
+        bio: clean.bio || prev.bio,
+        todayVibeStatus: clean.todayVibeStatus || prev.todayVibeStatus,
+      });
+    }
+  });
+
+  const normalizedQuery = normalizeUsername(rawQuery);
+  const list = Array.from(byUsername.values());
+  if (!normalizedQuery) {
+    return list.sort((a, b) => a.username.localeCompare(b.username));
+  }
+
+  const scored: Array<{ user: User; score: number }> = [];
+  list.forEach((u) => {
+    const score = scoreProfileMatch(u, normalizedQuery);
+    if (score >= 0) {
+      scored.push({ user: u, score });
+    }
+  });
+
+  scored.sort((a, b) => {
+    if (a.score !== b.score) return a.score - b.score;
+    return a.user.username.localeCompare(b.user.username);
+  });
+
+  return scored.map((entry) => entry.user);
+}
+
+/**
+ * Queries Firestore publicProfiles (with short in-memory cache for lag-free typing),
+ * checks exact-username fallback on legacy /accounts docs, merges with local known
+ * accounts & caller state, and returns ranked real matching profiles.
+ */
+export async function searchPublicProfiles(
+  rawQuery: string,
+  localCandidates: User[] = []
+): Promise<User[]> {
+  const normalizedQuery = normalizeUsername(rawQuery);
+  const merged: User[] = [...localCandidates, ...loadKnownLocalAccounts()];
+
+  const now = Date.now();
+  let remoteProfiles: User[] = [];
+  if (publicProfilesCache && now - publicProfilesCache.fetchedAt < PUBLIC_PROFILE_CACHE_TTL_MS) {
+    remoteProfiles = publicProfilesCache.users;
+  } else {
+    try {
+      const q = query(collection(db, PUBLIC_PROFILES_COLLECTION), limit(100));
+      const snap = await getDocs(q);
+      remoteProfiles = [];
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as Record<string, unknown>;
+        const mapped = toAppUser(docSnap.id, data);
+        const clean = sanitizePublicProfileUser(mapped);
+        if (clean) {
+          remoteProfiles.push(clean);
+          rememberKnownLocalAccount(clean);
+        }
+      });
+      publicProfilesCache = { fetchedAt: now, users: remoteProfiles };
+    } catch (error) {
+      console.warn('Public profile directory fetch failed:', error instanceof Error ? error.message : String(error));
+    }
+  }
+  merged.push(...remoteProfiles);
+
+  // Fallback exact-username lookup so accounts created before publicProfiles existed remain searchable
+  if (
+    normalizedQuery &&
+    USERNAME_REGEX.test(normalizedQuery) &&
+    !remoteProfiles.some((u) => u.username === normalizedQuery)
+  ) {
+    try {
+      const snap = await getDoc(doc(db, ACCOUNTS_COLLECTION, normalizedQuery));
+      if (snap.exists()) {
+        const mapped = toAppUser(snap.id, snap.data() as Record<string, unknown>);
+        const clean = sanitizePublicProfileUser(mapped);
+        if (clean) {
+          merged.push(clean);
+          rememberKnownLocalAccount(clean);
+        }
+      }
+    } catch {
+      // Ignore offline/transient lookup errors
+    }
+  }
+
+  return filterAndRankProfiles(merged, rawQuery);
+}
+
 

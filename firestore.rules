@@ -99,6 +99,51 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidPublicProfile(usernameKey, data) {
+      return data.keys().hasAll([
+          'username',
+          'displayName',
+          'usernameLower',
+          'displayNameLower',
+          'avatar',
+          'bio',
+          'verified',
+          'todayVibeStatus',
+          'statusEmoji',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'username',
+          'displayName',
+          'usernameLower',
+          'displayNameLower',
+          'avatar',
+          'bio',
+          'verified',
+          'todayVibeStatus',
+          'statusEmoji',
+          'updatedAt'
+        ])
+        && data.username == usernameKey
+        && data.usernameLower == usernameKey
+        && isValidUsername(data.username)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 60
+        && data.displayNameLower is string
+        && data.displayNameLower.size() >= 1
+        && data.displayNameLower.size() <= 60
+        && isSafeUrl(data.avatar)
+        && data.bio is string
+        && data.bio.size() <= 200
+        && data.verified is bool
+        && data.todayVibeStatus is string
+        && data.todayVibeStatus.size() <= 120
+        && data.statusEmoji is string
+        && data.statusEmoji.size() <= 16
+        && data.updatedAt == request.time;
+    }
+
     function isValidFollow(pairId, data) {
       return data.keys().hasAll(['followerId', 'followingId', 'createdAt'])
         && data.keys().hasOnly(['followerId', 'followingId', 'createdAt'])
@@ -114,7 +159,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['itemId', 'itemType', 'viewerAccountId', 'createdAt'])
         && isValidId(data.itemId)
         && isValidId(data.viewerAccountId)
-        && (data.itemType == 'reel' || data.itemType == 'post')
+        && (data.itemType == 'reel' || data.itemType == 'post' || data.itemType == 'story')
         && pairId == data.itemId + '__' + data.viewerAccountId
         && data.createdAt == request.time;
     }
@@ -225,6 +270,120 @@ service cloud.firestore {
         && data.read is bool;
     }
 
+    function isValidConversation(threadId, data) {
+      return data.keys().hasAll([
+          'threadId',
+          'participantAId',
+          'participantBId',
+          'participantAUsername',
+          'participantAName',
+          'participantAAvatar',
+          'participantAVerified',
+          'participantBUsername',
+          'participantBName',
+          'participantBAvatar',
+          'participantBVerified',
+          'lastMessage',
+          'lastSenderId',
+          'lastMessageId',
+          'lastMessageStatus',
+          'lastMessageAt',
+          'unreadByA',
+          'unreadByB',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'threadId',
+          'participantAId',
+          'participantBId',
+          'participantAUsername',
+          'participantAName',
+          'participantAAvatar',
+          'participantAVerified',
+          'participantBUsername',
+          'participantBName',
+          'participantBAvatar',
+          'participantBVerified',
+          'lastMessage',
+          'lastSenderId',
+          'lastMessageId',
+          'lastMessageStatus',
+          'lastMessageAt',
+          'unreadByA',
+          'unreadByB',
+          'updatedAt'
+        ])
+        && data.threadId == threadId
+        && isValidId(data.participantAId)
+        && isValidId(data.participantBId)
+        && data.participantAId != data.participantBId
+        && data.threadId == 'dm__' + data.participantAId + '__' + data.participantBId
+        && data.participantAUsername is string && data.participantAUsername.size() >= 1 && data.participantAUsername.size() <= 40
+        && data.participantAName is string && data.participantAName.size() >= 1 && data.participantAName.size() <= 60
+        && isSafeUrl(data.participantAAvatar)
+        && data.participantAVerified is bool
+        && data.participantBUsername is string && data.participantBUsername.size() >= 1 && data.participantBUsername.size() <= 40
+        && data.participantBName is string && data.participantBName.size() >= 1 && data.participantBName.size() <= 60
+        && isSafeUrl(data.participantBAvatar)
+        && data.participantBVerified is bool
+        && data.lastMessage is string && data.lastMessage.size() <= 500
+        && isValidId(data.lastSenderId)
+        && (data.lastSenderId == data.participantAId || data.lastSenderId == data.participantBId)
+        && data.lastMessageId is string && data.lastMessageId.size() <= 120
+        && (data.lastMessageStatus == 'sent' || data.lastMessageStatus == 'delivered' || data.lastMessageStatus == 'read')
+        && data.lastMessageAt is timestamp
+        && data.unreadByA is int && data.unreadByA >= 0
+        && data.unreadByB is int && data.unreadByB >= 0
+        && data.updatedAt == request.time;
+    }
+
+    function isValidMessageCore(threadId, messageId, data) {
+      return data.keys().hasAll([
+          'id',
+          'conversationId',
+          'senderId',
+          'recipientId',
+          'text',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'conversationId',
+          'senderId',
+          'recipientId',
+          'text',
+          'mediaUrl',
+          'status',
+          'deliveredAt',
+          'seenAt',
+          'reaction',
+          'createdAt'
+        ])
+        && data.id == messageId
+        && data.conversationId == threadId
+        && isValidId(data.senderId)
+        && isValidId(data.recipientId)
+        && data.senderId != data.recipientId
+        && data.text is string && data.text.size() <= 2000
+        && (!('mediaUrl' in data) || isSafeUrl(data.mediaUrl))
+        && (data.text.size() > 0 || ('mediaUrl' in data))
+        && (data.status == 'sent' || data.status == 'delivered' || data.status == 'read')
+        && (!('deliveredAt' in data) || data.deliveredAt == null || data.deliveredAt is timestamp)
+        && (!('seenAt' in data) || data.seenAt == null || data.seenAt is timestamp)
+        && (!('reaction' in data) || (data.reaction is string && data.reaction.size() <= 16))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPresence(userId, data) {
+      return data.keys().hasAll(['userId', 'isOnline', 'lastActiveAt'])
+        && data.keys().hasOnly(['userId', 'isOnline', 'lastActiveAt'])
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.isOnline is bool
+        && data.lastActiveAt == request.time;
+    }
+
     // Unique username-keyed Movixa accounts (no PII, no plaintext passwords, no list scraping)
     match /accounts/{usernameKey} {
       allow get: if isValidUsername(usernameKey);
@@ -233,6 +392,74 @@ service cloud.firestore {
         && isValidAccountCreate(usernameKey, incoming())
         && !exists(/databases/$(database)/documents/accounts/$(usernameKey));
       allow update, delete: if false;
+    }
+
+    // Non-sensitive public profile directory for live account search (no hashes, salts, or PII)
+    match /publicProfiles/{usernameKey} {
+      allow get: if isValidUsername(usernameKey);
+      allow list: if request.query.limit is int
+        && request.query.limit > 0
+        && request.query.limit <= 100;
+      allow create: if isValidUsername(usernameKey)
+        && isValidPublicProfile(usernameKey, incoming());
+      allow update: if isValidUsername(usernameKey)
+        && isValidPublicProfile(usernameKey, incoming())
+        && incoming().username == existing().username
+        && incoming().usernameLower == existing().usernameLower;
+      allow delete: if false;
+    }
+
+    // Real-time direct-message threads keyed by canonical sorted participant IDs
+    match /conversations/{threadId} {
+      allow get: if isValidId(threadId);
+      allow list: if request.query.limit is int
+        && request.query.limit > 0
+        && request.query.limit <= 100;
+      allow create: if isValidId(threadId)
+        && isValidConversation(threadId, incoming());
+      allow update: if isValidId(threadId)
+        && isValidConversation(threadId, incoming())
+        && incoming().threadId == existing().threadId
+        && incoming().participantAId == existing().participantAId
+        && incoming().participantBId == existing().participantBId;
+      allow delete: if false;
+
+      // Messages subcollection with immutable sender/createdAt and real delivery/read receipts
+      match /messages/{messageId} {
+        allow get: if isValidId(threadId) && isValidId(messageId);
+        allow list: if resource.data.conversationId == threadId
+          && request.query.limit is int
+          && request.query.limit > 0
+          && request.query.limit <= 200;
+        allow create: if isValidId(threadId)
+          && isValidId(messageId)
+          && isValidMessageCore(threadId, messageId, incoming())
+          && incoming().createdAt == request.time
+          && incoming().status == 'sent'
+          && (!('seenAt' in incoming()) || incoming().seenAt == null);
+        allow update: if isValidId(threadId)
+          && isValidId(messageId)
+          && isValidMessageCore(threadId, messageId, incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveredAt', 'seenAt', 'reaction'])
+          && incoming().id == existing().id
+          && incoming().conversationId == existing().conversationId
+          && incoming().senderId == existing().senderId
+          && incoming().recipientId == existing().recipientId
+          && incoming().text == existing().text
+          && incoming().createdAt == existing().createdAt;
+        allow delete: if false;
+      }
+    }
+
+    // Real-time online presence & lastActiveAt timestamps (no PII)
+    match /presence/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if request.query.limit is int
+        && request.query.limit > 0
+        && request.query.limit <= 200;
+      allow create, update: if isValidId(userId)
+        && isValidPresence(userId, incoming());
+      allow delete: if false;
     }
 
     // Unique (followerId, followingId) follow edges — self-follows forbidden

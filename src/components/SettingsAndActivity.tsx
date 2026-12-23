@@ -1,5 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useBackHandler } from '../utils/backNavigation';
+import {
+  getSettingsGuidanceText,
+  PermissionState,
+  queryBrowserPermissionStatus,
+} from '../utils/movixaPermissions';
 import {
   Activity,
   Archive,
@@ -17,6 +22,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileText,
   Globe,
   Heart,
   HelpCircle,
@@ -95,6 +101,7 @@ export type SettingsDetailId =
   | 'orders_payments'
   | 'help'
   | 'ai_support'
+  | 'privacy_policy'
   | 'privacy_center'
   | 'account_status'
   | 'about'
@@ -384,6 +391,28 @@ export const SettingsAndActivity: React.FC<SettingsAndActivityProps> = ({
   const [pwNotice, setPwNotice] = useState('');
   const [helpQuery, setHelpQuery] = useState('');
   const [selectedFaqId, setSelectedFaqId] = useState<string>(FAQ_TOPICS[0].id);
+  const [livePerms, setLivePerms] = useState<{
+    camera: PermissionState;
+    microphone: PermissionState;
+    notifications: PermissionState;
+  }>({ camera: 'prompt', microphone: 'prompt', notifications: 'prompt' });
+
+  useEffect(() => {
+    if (activeDetail !== 'device_permissions') return;
+    let active = true;
+    Promise.all([
+      queryBrowserPermissionStatus('camera'),
+      queryBrowserPermissionStatus('microphone'),
+      queryBrowserPermissionStatus('notifications'),
+    ]).then(([camera, microphone, notifications]) => {
+      if (active) {
+        setLivePerms({ camera, microphone, notifications });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeDetail]);
 
   useBackHandler(activeDetail !== null, () => setActiveDetail(null), 30);
 
@@ -743,6 +772,13 @@ export const SettingsAndActivity: React.FC<SettingsAndActivityProps> = ({
             label: 'AI support assistant',
             icon: <Sparkles size={19} className="text-pink-400" />,
             keywords: 'assistant help guide answers',
+          },
+          {
+            id: 'privacy_policy',
+            label: 'Privacy Policy',
+            icon: <FileText size={19} className="text-sky-400" />,
+            keywords:
+              'privacy policy safety legitimate virus malware scam disclaimer data permissions deletion',
           },
           {
             id: 'privacy_center',
@@ -1904,24 +1940,91 @@ export const SettingsAndActivity: React.FC<SettingsAndActivityProps> = ({
           </div>
         );
 
-      case 'device_permissions':
+      case 'device_permissions': {
+        const formatPermLabel = (state: PermissionState) => {
+          if (state === 'granted') return 'Allowed';
+          if (state === 'denied') return 'Blocked in system settings';
+          if (state === 'unavailable') return 'Not supported on this device';
+          return 'Not yet requested';
+        };
+        const hasBlocked =
+          livePerms.camera === 'denied' ||
+          livePerms.microphone === 'denied' ||
+          livePerms.notifications === 'denied';
         return (
-          <div className="space-y-2.5">
+          <div className="space-y-3">
+            <div className="p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-2">
+              <p className="text-xs font-bold text-white">Live device status</p>
+              <div className="space-y-1.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-300">Camera</span>
+                  <span
+                    className={
+                      livePerms.camera === 'granted'
+                        ? 'text-emerald-400 font-semibold'
+                        : livePerms.camera === 'denied'
+                        ? 'text-amber-400 font-semibold'
+                        : 'text-zinc-400'
+                    }
+                  >
+                    {formatPermLabel(livePerms.camera)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-300">Microphone</span>
+                  <span
+                    className={
+                      livePerms.microphone === 'granted'
+                        ? 'text-emerald-400 font-semibold'
+                        : livePerms.microphone === 'denied'
+                        ? 'text-amber-400 font-semibold'
+                        : 'text-zinc-400'
+                    }
+                  >
+                    {formatPermLabel(livePerms.microphone)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-300">Notifications</span>
+                  <span
+                    className={
+                      livePerms.notifications === 'granted'
+                        ? 'text-emerald-400 font-semibold'
+                        : livePerms.notifications === 'denied'
+                        ? 'text-amber-400 font-semibold'
+                        : 'text-zinc-400'
+                    }
+                  >
+                    {formatPermLabel(livePerms.notifications)}
+                  </span>
+                </div>
+              </div>
+              {hasBlocked && (
+                <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/30 rounded-xl p-2.5 leading-relaxed">
+                  {livePerms.camera === 'denied'
+                    ? getSettingsGuidanceText('camera')
+                    : livePerms.microphone === 'denied'
+                    ? getSettingsGuidanceText('microphone')
+                    : getSettingsGuidanceText('notifications')}
+                </p>
+              )}
+            </div>
+
             {renderToggleRow(
               'Camera',
-              'Needed to record Reels and take Story photos.',
+              'Needed to record Reels and take Story photos inside Movixa.',
               settings.permCamera,
               (next) => updateSettings('permCamera', next)
             )}
             {renderToggleRow(
               'Microphone',
-              'Needed for audio recording and voice-overs in Reels.',
+              'Needed for audio recording and voice calls in Messages.',
               settings.permMicrophone,
               (next) => updateSettings('permMicrophone', next)
             )}
             {renderToggleRow(
               'Photos & media',
-              'Pick videos and images from your gallery.',
+              'Pick videos and images from your device library.',
               settings.permPhotos,
               (next) => updateSettings('permPhotos', next)
             )}
@@ -1933,6 +2036,7 @@ export const SettingsAndActivity: React.FC<SettingsAndActivityProps> = ({
             )}
           </div>
         );
+      }
 
       case 'archiving_downloading':
         return (
@@ -2159,6 +2263,127 @@ export const SettingsAndActivity: React.FC<SettingsAndActivityProps> = ({
         );
       }
 
+      case 'privacy_policy':
+        return (
+          <div className="space-y-3">
+            {/* Header Summary */}
+            <div className="p-4 rounded-2xl bg-zinc-900 border border-sky-500/25 flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
+                <ShieldCheck size={20} className="text-sky-400" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <p className="text-sm font-bold text-white">Movixa Privacy Policy</p>
+                <p className="text-[11px] text-zinc-400 leading-relaxed">
+                  Clear, honest standards explaining how Movixa protects your account, respects your
+                  data, and keeps the platform safe.
+                </p>
+                <p className="text-[10px] text-sky-400 font-medium pt-0.5">
+                  Last updated: December 2026
+                </p>
+              </div>
+            </div>
+
+            {/* Section 1: Safety & Legitimacy Statement */}
+            <section className="p-4 rounded-2xl bg-zinc-900 border border-emerald-500/25 space-y-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck size={17} className="text-emerald-400 shrink-0" />
+                <h3 className="text-xs font-bold text-white">1. Safety &amp; Legitimacy Statement</h3>
+              </div>
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                Movixa is a <span className="text-white font-semibold">legitimate social media application</span> built for sharing photos, stories, reels, and direct messages. Movixa is{' '}
+                <span className="text-emerald-300 font-semibold">NOT a virus, malware, spyware, phishing tool, or scam</span>.
+              </p>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                We do not bundle deceptive downloads, fake system warnings, or malicious scripts inside the app. Passwords are protected using salted PBKDF2-SHA256 hashing and are never stored in plain text.
+              </p>
+            </section>
+
+            {/* Section 2: Data & Permissions */}
+            <section className="p-4 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-2">
+              <div className="flex items-center gap-2">
+                <Lock size={17} className="text-pink-400 shrink-0" />
+                <h3 className="text-xs font-bold text-white">2. Data &amp; Permissions</h3>
+              </div>
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                To run core social features, Movixa stores only the information needed for your account and the content you choose to share:
+              </p>
+              <ul className="text-xs text-zinc-300 space-y-1.5 leading-relaxed">
+                <li>
+                  • <span className="text-white font-medium">Account &amp; Profile:</span> Username, display name, bio, avatar, and privacy preferences.
+                </li>
+                <li>
+                  • <span className="text-white font-medium">Content &amp; Activity:</span> Posts, stories, reels, captions, likes, comments, follows, shares, and direct messages.
+                </li>
+                <li>
+                  • <span className="text-white font-medium">Session Storage:</span> Only your non-sensitive profile snapshot is cached locally so you stay signed in across refreshes and offline states.
+                </li>
+                <li>
+                  • <span className="text-white font-medium">No Hidden Spyware:</span> Movixa does not run covert background tracking or secret data harvesting.
+                </li>
+                <li>
+                  • <span className="text-white font-medium">No Third-Party AI Permissions:</span> External third-party permissions (such as Meta AI) are not used or required. Camera, photo library, microphone, or location access is used only when you actively choose a feature that needs it.
+                </li>
+              </ul>
+            </section>
+
+            {/* Section 3: User Content & Responsibility Disclaimer */}
+            <section className="p-4 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-2">
+              <div className="flex items-center gap-2">
+                <FileText size={17} className="text-amber-400 shrink-0" />
+                <h3 className="text-xs font-bold text-white">
+                  3. User Content &amp; Responsibility Disclaimer
+                </h3>
+              </div>
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                You are responsible for the posts, stories, reels, captions, messages, comments, links, and interactions you create or share on Movixa.
+              </p>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Movixa provides the social platform as a service and is not liable for unauthorized third-party actions, external websites linked by users, user-to-user disputes, or misuse occurring outside platform controls. Always avoid sharing sensitive personal details (such as passwords or financial credentials) in public posts or direct messages.
+              </p>
+            </section>
+
+            {/* Section 4: Account Control & Updates */}
+            <section className="p-4 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-2">
+              <div className="flex items-center gap-2">
+                <UserCheck size={17} className="text-violet-400 shrink-0" />
+                <h3 className="text-xs font-bold text-white">4. Account Control &amp; Updates</h3>
+              </div>
+              <ul className="text-xs text-zinc-300 space-y-1.5 leading-relaxed">
+                <li>
+                  • <span className="text-white font-medium">Edit Profile:</span> Update your name, bio, website, and avatar anytime from your Profile screen.
+                </li>
+                <li>
+                  • <span className="text-white font-medium">Privacy Controls:</span> Switch between public and private account modes, manage blocked or restricted accounts, and control interactions from Settings.
+                </li>
+                <li>
+                  • <span className="text-white font-medium">Sign Out &amp; Deletion:</span> Logging out immediately clears your active local session. To request permanent account and data deletion, contact the Movixa administrator or remove your content before closing your account.
+                </li>
+                <li>
+                  • <span className="text-white font-medium">Policy Updates:</span> This Privacy Policy may be updated from time to time as Movixa adds features or improves security. Continued use of the app after updates means you accept the revised policy.
+                </li>
+              </ul>
+            </section>
+
+            {/* Quick Navigation Actions */}
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setActiveDetail('privacy')}
+                className="py-2.5 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-white transition-colors"
+              >
+                Account privacy
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveDetail('privacy_center')}
+                className="py-2.5 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-300 transition-colors"
+              >
+                Privacy Center
+              </button>
+            </div>
+          </div>
+        );
+
       case 'privacy_center':
         return (
           <div className="space-y-3">
@@ -2209,15 +2434,26 @@ export const SettingsAndActivity: React.FC<SettingsAndActivityProps> = ({
               <p className="text-xs text-zinc-400">Version 2.4.0</p>
             </div>
             {['Terms of Use', 'Privacy Policy', 'Community Guidelines', 'Open-source licenses'].map(
-              (item) => (
-                <div
-                  key={item}
-                  className="p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-zinc-200 flex items-center justify-between"
-                >
-                  <span>{item}</span>
-                  <Check size={13} className="text-zinc-500" />
-                </div>
-              )
+              (item) =>
+                item === 'Privacy Policy' ? (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => setActiveDetail('privacy_policy')}
+                    className="w-full p-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 flex items-center justify-between transition-colors"
+                  >
+                    <span>{item}</span>
+                    <ChevronRight size={14} className="text-zinc-500" />
+                  </button>
+                ) : (
+                  <div
+                    key={item}
+                    className="p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-zinc-200 flex items-center justify-between"
+                  >
+                    <span>{item}</span>
+                    <Check size={13} className="text-zinc-500" />
+                  </div>
+                )
             )}
           </div>
         );
@@ -2249,7 +2485,7 @@ export const SettingsAndActivity: React.FC<SettingsAndActivityProps> = ({
   return (
     <div className="absolute inset-0 z-50 bg-black flex flex-col text-white animate-in slide-in-from-right duration-200 select-none">
       {/* Top Bar */}
-      <div className="flex items-center gap-3 px-3 py-3 border-b border-zinc-900 shrink-0 bg-black">
+      <div className="flex items-center gap-3 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-zinc-900 shrink-0 bg-black">
         <button
           type="button"
           onClick={() => {

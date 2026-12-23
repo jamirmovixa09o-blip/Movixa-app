@@ -632,7 +632,7 @@ export const StoryCreationFlow: React.FC<StoryCreationFlowProps> = ({
       stickers: stickers.length ? stickers : undefined,
       mentions: mentions.length ? mentions : undefined,
       drawingDataUrl,
-      createdAt: 'Just now',
+      createdAt: new Date().toISOString(),
       viewed: false,
       likesCount: 0,
       isLiked: false,

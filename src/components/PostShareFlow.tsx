@@ -39,11 +39,13 @@ import {
 } from 'lucide-react';
 import {
   LocationTag,
+  PostCropTransform,
   PostPoll,
   PostProductDetails,
   PostReminder,
   User,
 } from '../types';
+import { getCropMediaStyle } from '../utils/cropTransform';
 import { StoryMusicTrack } from './StoryMusicPickerModal';
 import { useBackHandler } from '../utils/backNavigation';
 
@@ -96,6 +98,7 @@ export interface PostSharePayload {
   commentsDisabled: boolean;
   hideLikeCount: boolean;
   hideShareCount: boolean;
+  altText?: string;
 }
 
 interface PostShareFlowProps {
@@ -110,6 +113,7 @@ interface PostShareFlowProps {
   initialFilterId: string;
   filters: { id: string; name: string; css: string }[];
   combinedFilterCss: string;
+  cropTransform?: PostCropTransform;
   selectedMusic: StoryMusicTrack | null;
   isAudioMuted: boolean;
   onToggleMute: () => void;
@@ -167,6 +171,7 @@ export const PostShareFlow: React.FC<PostShareFlowProps> = ({
   initialFilterId,
   filters,
   combinedFilterCss,
+  cropTransform,
   selectedMusic,
   isAudioMuted,
   onToggleMute,
@@ -244,6 +249,7 @@ export const PostShareFlow: React.FC<PostShareFlowProps> = ({
   const [commentsDisabled, setCommentsDisabled] = useState(false);
   const [hideLikeCount, setHideLikeCount] = useState(false);
   const [hideShareCount, setHideShareCount] = useState(false);
+  const [altText, setAltText] = useState('');
 
   // Draw canvas states
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -490,6 +496,7 @@ export const PostShareFlow: React.FC<PostShareFlowProps> = ({
       commentsDisabled,
       hideLikeCount,
       hideShareCount,
+      altText: altText.trim() || undefined,
     });
   };
 
@@ -569,14 +576,14 @@ export const PostShareFlow: React.FC<PostShareFlowProps> = ({
                     muted
                     playsInline
                     className="w-full h-full object-cover"
-                    style={{ filter: combinedFilterCss || undefined }}
+                    style={getCropMediaStyle(cropTransform, combinedFilterCss)}
                   />
                 ) : (
                   <img
                     src={mediaUrl}
-                    alt="Post preview"
+                    alt={altText.trim() || 'Post preview'}
                     className="w-full h-full object-cover"
-                    style={{ filter: combinedFilterCss || undefined }}
+                    style={getCropMediaStyle(cropTransform, combinedFilterCss)}
                   />
                 )}
 
@@ -1102,6 +1109,21 @@ export const PostShareFlow: React.FC<PostShareFlowProps> = ({
               <p className="px-4 pt-2 pb-1 text-xs font-bold uppercase tracking-wider text-zinc-500">
                 Sharing preferences
               </p>
+
+              <div className="px-4 py-3.5 space-y-2 border-b border-zinc-900/80">
+                <p className="text-[15px] text-white">Write alt text</p>
+                <p className="text-[11px] text-zinc-500">
+                  Describe your photo for accessibility and screen readers
+                </p>
+                <input
+                  type="text"
+                  value={altText}
+                  onChange={(e) => setAltText(e.target.value)}
+                  maxLength={200}
+                  placeholder="Write alt text..."
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#0095f6]"
+                />
+              </div>
 
               <div className="px-4 py-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-3">

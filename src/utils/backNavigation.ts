@@ -10,9 +10,71 @@ interface BackHandlerEntry {
 
 const backStack: BackHandlerEntry[] = [];
 let nextHandlerId = 1;
+const GUARD_STATE_KEY = '__movixa_back_guard__';
+const NAV_KEY_FIELD = '__movixa_nav_key__';
+const NAV_DEPTH_FIELD = '__movixa_nav_depth__';
+let currentHistoryDepth = 0;
+
+function hasHistoryApi(): boolean {
+  return typeof window !== 'undefined' && typeof window.history?.pushState === 'function';
+}
 
 /**
- * Registers a back-button handler while `isActive` is true.
+ * Ensures the WebView / browser history has at least one Movixa guard entry
+ * so edge-swipe back stays inside the app until the Home exit condition is met.
+ */
+export function ensureHistoryGuard(): void {
+  if (!hasHistoryApi()) return;
+  try {
+    const state = window.history.state as Record<string, unknown> | null;
+    if (!state || !state[GUARD_STATE_KEY]) {
+      currentHistoryDepth = Math.max(currentHistoryDepth, 1);
+      window.history.pushState(
+        {
+          [GUARD_STATE_KEY]: true,
+          [NAV_KEY_FIELD]: 'guard',
+          [NAV_DEPTH_FIELD]: currentHistoryDepth,
+        },
+        ''
+      );
+    }
+  } catch {
+    // Ignore history restrictions in sandboxed iframes
+  }
+}
+
+/**
+ * Pushes a real browser / WebView history entry whenever the user navigates
+ * to a new tab, opens a modal/drawer, views a Story/Post/Reel, or enters a sub-page.
+ */
+export function pushNavHistory(key: string): void {
+  if (!hasHistoryApi()) return;
+  try {
+    const state = window.history.state as Record<string, unknown> | null;
+    if (state && state[NAV_KEY_FIELD] === key) {
+      return;
+    }
+    currentHistoryDepth += 1;
+    window.history.pushState(
+      {
+        [GUARD_STATE_KEY]: true,
+        [NAV_KEY_FIELD]: key,
+        [NAV_DEPTH_FIELD]: currentHistoryDepth,
+      },
+      ''
+    );
+  } catch {
+    // Ignore history restrictions in sandboxed iframes
+  }
+}
+
+export function getBackStackDepth(): number {
+  return backStack.length;
+}
+
+/**
+ * Registers a back-button handler while `isActive` is true and pushes a
+ * matching entry onto browser/WebView history so edge-swipes close it cleanly.
  * Higher `priority` entries run first; within the same priority, the most
  * recently registered (LIFO) entry runs first.
  */
@@ -33,6 +95,7 @@ export function useBackHandler(
       handler: () => onBackRef.current(),
     };
     backStack.push(entry);
+    pushNavHistory(`overlay:${priority}:${entry.id}`);
 
     return () => {
       const idx = backStack.findIndex((e) => e.id === entry.id);
@@ -44,8 +107,8 @@ export function useBackHandler(
 }
 
 /**
- * Executes the highest-priority / most-recent active back handler.
- * Returns true if a modal, drawer, picker, or sub-screen handled the press.
+ * Executes the highest-priority / most-recent active back handler (Step A).
+ * Returns true if a modal, drawer, viewer, picker, or sub-screen handled it.
  */
 export function dispatchBackAction(): boolean {
   if (backStack.length === 0) return false;
@@ -64,22 +127,9 @@ export function dispatchBackAction(): boolean {
   return false;
 }
 
-const GUARD_STATE_KEY = '__movixa_back_guard__';
-
-function ensureHistoryGuard(): void {
-  if (typeof window === 'undefined' || !window.history?.pushState) return;
-  try {
-    if (!window.history.state || !window.history.state[GUARD_STATE_KEY]) {
-      window.history.pushState({ [GUARD_STATE_KEY]: true }, '');
-    }
-  } catch {
-    // Ignore history restrictions in sandboxed iframes
-  }
-}
-
 /**
- * Exits the native Android app only when already on the Home tab with an empty
- * back stack and after explicit user double-back confirmation.
+ * Exits the native Android app ONLY when already on the Home tab with no open
+ * overlays/modals and an empty navigation stack.
  */
 export function exitAndroidApp(): void {
   try {
@@ -92,21 +142,28 @@ export function exitAndroidApp(): void {
 }
 
 /**
- * Wires both Capacitor Android `backButton` events and browser `popstate`
- * events to our LIFO back stack so edge-swipe / hardware back steps back
- * cleanly: modal/picker -> sub-screen/chat -> parent tab -> Home -> exit.
+ * Wires both Capacitor Android `backButton` events and browser/WebView
+ * `popstate` events to the unified navigation stack:
+ * - Step A: Close topmost open overlay/modal/drawer/viewer/sub-page first.
+ * - Step B: Pop previous tab from `navStack` (or go to Home tab if empty).
+ * - Step C: Only allow exit when already on Home with no open overlays.
+ *
+ * `onFallbackBack` should return `true` if it handled navigation (stay in app),
+ * or `false` if the app is ready to exit.
  */
-export function registerBackNavigation(onFallbackBack: () => void): () => void {
+export function registerBackNavigation(onFallbackBack: () => boolean | void): () => void {
   let active = true;
   let removeCapListener: (() => void) | null = null;
   const isNative = Capacitor.isNativePlatform();
 
-  const handleBack = () => {
-    if (!active) return;
-    const consumed = dispatchBackAction();
-    if (!consumed) {
-      onFallbackBack();
+  const handleBack = (): boolean => {
+    if (!active) return true;
+    const consumedByOverlay = dispatchBackAction();
+    if (consumedByOverlay) {
+      return true;
     }
+    const handledByFallback = onFallbackBack();
+    return handledByFallback !== false;
   };
 
   if (isNative) {
@@ -127,12 +184,11 @@ export function registerBackNavigation(onFallbackBack: () => void): () => void {
       });
   }
 
-  // Also support browser/WebView back button via a single sentinel history state
   const handlePopState = () => {
     if (!active) return;
-    handleBack();
-    // Keep the guard state alive so subsequent edge-swipes stay intercepted
-    if (isNative || backStack.length > 0) {
+    const stayedInApp = handleBack();
+    if (stayedInApp) {
+      // Keep the history guard alive so the next edge-swipe back stays intercepted
       ensureHistoryGuard();
     }
   };

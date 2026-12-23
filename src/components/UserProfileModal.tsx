@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { User, Post, Reel } from '../types';
+import { getCropMediaStyle } from '../utils/cropTransform';
 
 interface UserProfileModalProps {
   user: User;
@@ -249,8 +250,9 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                   >
                     <img
                       src={post.images[0]}
-                      alt={post.caption}
+                      alt={post.altText || post.caption}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
                     />
                     {post.images.length > 1 && (
                       <div className="absolute top-1.5 right-1.5 text-white drop-shadow">

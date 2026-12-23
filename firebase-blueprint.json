@@ -349,12 +349,224 @@
         "read",
         "createdAt"
       ]
+    },
+    "PublicProfile": {
+      "title": "Public Profile",
+      "description": "Non-sensitive public profile directory document used for live Instagram-style account search. Never stores passwords, salts, hashes, emails, or phone numbers.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-z0-9._-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "usernameLower": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-z0-9._-]+$"
+        },
+        "displayNameLower": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatar": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 500
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "todayVibeStatus": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "statusEmoji": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "username",
+        "displayName",
+        "usernameLower",
+        "displayNameLower",
+        "avatar",
+        "bio",
+        "verified",
+        "todayVibeStatus",
+        "statusEmoji",
+        "updatedAt"
+      ]
+    },
+    "ChatConversation": {
+      "title": "Chat Conversation",
+      "description": "Canonical direct-message thread metadata keyed by dm__userA__userB for real-time inbox sync and unread counts.",
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "participantAId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "participantBId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "participantAUsername": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "participantAName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "participantAAvatar": { "type": "string", "format": "uri", "maxLength": 500 },
+        "participantAVerified": { "type": "boolean" },
+        "participantBUsername": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "participantBName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "participantBAvatar": { "type": "string", "format": "uri", "maxLength": 500 },
+        "participantBVerified": { "type": "boolean" },
+        "lastMessage": { "type": "string", "maxLength": 500 },
+        "lastSenderId": { "type": "string", "maxLength": 80 },
+        "lastMessageId": { "type": "string", "maxLength": 120 },
+        "lastMessageStatus": {
+          "type": "string",
+          "enum": ["sent", "delivered", "read"]
+        },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "unreadByA": { "type": "integer" },
+        "unreadByB": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "threadId",
+        "participantAId",
+        "participantBId",
+        "participantAUsername",
+        "participantAName",
+        "participantAAvatar",
+        "participantAVerified",
+        "participantBUsername",
+        "participantBName",
+        "participantBAvatar",
+        "participantBVerified",
+        "lastMessage",
+        "lastSenderId",
+        "lastMessageId",
+        "lastMessageStatus",
+        "lastMessageAt",
+        "unreadByA",
+        "unreadByB",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "Chat Message",
+      "description": "Persisted direct message inside a conversation subcollection with delivery status, read timestamp, and optional reaction.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "conversationId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "recipientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "text": { "type": "string", "maxLength": 2000 },
+        "mediaUrl": { "type": "string", "format": "uri", "maxLength": 500 },
+        "status": {
+          "type": "string",
+          "enum": ["sent", "delivered", "read"]
+        },
+        "deliveredAt": { "type": "string", "format": "date-time" },
+        "seenAt": { "type": "string", "format": "date-time" },
+        "reaction": { "type": "string", "maxLength": 16 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "conversationId",
+        "senderId",
+        "recipientId",
+        "text",
+        "status",
+        "createdAt"
+      ]
+    },
+    "UserPresence": {
+      "title": "User Presence",
+      "description": "Real-time online status and lastActiveAt heartbeat timestamp for Movixa accounts.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "isOnline": { "type": "boolean" },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "isOnline", "lastActiveAt"]
     }
   },
   "firestore": {
     "/accounts/{usernameKey}": {
       "schema": { "$ref": "#/entities/MovixaAccount" },
       "description": "Unique username-keyed Movixa accounts with salted PBKDF2 password hashes (no plaintext passwords, no email/phone PII, no collection listing)."
+    },
+    "/publicProfiles/{usernameKey}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public non-sensitive profile index enabling bounded live account search without exposing password hashes or salts."
+    },
+    "/conversations/{threadId}": {
+      "schema": { "$ref": "#/entities/ChatConversation" },
+      "description": "Real-time direct-message conversation threads keyed by canonical sorted participant IDs."
+    },
+    "/conversations/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Real-time direct messages inside a conversation with delivery status, seenAt read receipts, and reactions."
+    },
+    "/presence/{userId}": {
+      "schema": { "$ref": "#/entities/UserPresence" },
+      "description": "Real-time presence state (isOnline boolean and lastActiveAt server timestamp) for each account."
     },
     "/follows/{pairId}": {
       "schema": { "$ref": "#/entities/FollowEdge" },

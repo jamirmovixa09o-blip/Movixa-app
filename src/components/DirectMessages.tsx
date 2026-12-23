@@ -9,9 +9,7 @@ import {
   Heart,
   Mic,
   Send,
-  Smile,
   ChevronLeft,
-  Sparkles,
   CheckCheck,
   PhoneOff,
   MicOff,
@@ -19,24 +17,47 @@ import {
   VolumeX,
   VideoOff,
   RefreshCw,
+  Music,
+  MapPin,
+  Trash2,
+  X,
+  Star,
+  Users,
+  AlertCircle,
 } from 'lucide-react';
-import { Conversation, User, DirectMessage } from '../types';
+import { Conversation, DirectMessage, User, UserNote, UserPresenceState } from '../types';
 import {
   deduplicateConversations,
   isFakeAccountId,
   isFakeUsername,
 } from '../utils/movixaMessages';
+import { resolvePresenceDisplay } from '../utils/movixaRealtimeChat';
 import { useBackHandler } from '../utils/backNavigation';
+import { audioFocusManager } from '../utils/audioFocusManager';
+import { formatStoryTimestamp } from '../utils/postTimestamp';
+import { getNoteTimeRemainingLabel, isNoteExpired } from '../utils/movixaNotes';
+import { NoteCreatorModal } from './NoteCreatorModal';
 import confetti from 'canvas-confetti';
+
+const NOTE_VIEWER_AUDIO_ID = 'dm_note_viewer_audio';
 
 interface DirectMessagesProps {
   currentUser: User;
   conversations: Conversation[];
   users: User[];
   activeConvId?: string;
+  currentNote?: UserNote | null;
+  presenceByUserId?: Record<string, UserPresenceState>;
+  sendError?: string | null;
+  onDismissSendError?: () => void;
+  onOpenConversation?: (conv: Conversation) => void;
+  onCloseConversation?: () => void;
   onSendMessage: (conversationId: string, text: string, mediaUrl?: string) => void;
+  onRetryMessage?: (conversationId: string, message: DirectMessage) => void;
   onReactMessage: (conversationId: string, messageId: string, emoji: string) => void;
   onUpdateUserStatusNote?: (note: string) => void;
+  onSaveNote?: (note: UserNote) => void;
+  onDeleteNote?: () => void;
 }
 
 export const DirectMessages: React.FC<DirectMessagesProps> = ({
@@ -44,15 +65,106 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
   conversations,
   users,
   activeConvId,
+  currentNote,
+  presenceByUserId = {},
+  sendError,
+  onDismissSendError,
+  onOpenConversation,
+  onCloseConversation,
   onSendMessage,
+  onRetryMessage,
   onReactMessage,
   onUpdateUserStatusNote,
+  onSaveNote,
+  onDeleteNote,
 }) => {
   const [selectedConvId, setSelectedConvId] = useState<string>(activeConvId || '');
   const [inputText, setInputText] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [showNoteEditor, setShowNoteEditor] = useState(false);
-  const [newNoteText, setNewNoteText] = useState(currentUser.todayVibeStatus || '');
+  const [showNoteViewer, setShowNoteViewer] = useState(false);
+  const [isNoteAudioMuted, setIsNoteAudioMuted] = useState(false);
+  const [isNoteAudioPlaying, setIsNoteAudioPlaying] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const noteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Refresh clock every 30s & on visibility change for live presence staleness, timestamps & 24h expiry
+  useEffect(() => {
+    const updateTick = () => setNowTick(Date.now());
+    const timer = window.setInterval(updateTick, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') updateTick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  const activeNote = useMemo(() => {
+    if (!currentNote || isNoteExpired(currentNote, nowTick)) return null;
+    return currentNote;
+  }, [currentNote, nowTick]);
+
+  // Register Note Viewer audio with global audioFocusManager (zero overlapping audio)
+  useEffect(() => {
+    const unregister = audioFocusManager.register('music_preview', NOTE_VIEWER_AUDIO_ID, () => {
+      if (noteAudioRef.current) {
+        noteAudioRef.current.pause();
+      }
+      setIsNoteAudioPlaying(false);
+    });
+    return () => {
+      unregister();
+      if (noteAudioRef.current) {
+        noteAudioRef.current.pause();
+        noteAudioRef.current.removeAttribute('src');
+        noteAudioRef.current.load();
+        noteAudioRef.current = null;
+      }
+    };
+  }, []);
+
+  // Auto-play Note song only when Note Viewer is open and unmuted
+  useEffect(() => {
+    const previewUrl = activeNote?.musicPreviewUrl;
+    if (!showNoteViewer || showNoteEditor || !previewUrl || isNoteAudioMuted) {
+      if (noteAudioRef.current) {
+        noteAudioRef.current.pause();
+      }
+      setIsNoteAudioPlaying(false);
+      if (!showNoteViewer || isNoteAudioMuted) {
+        audioFocusManager.releaseFocus(NOTE_VIEWER_AUDIO_ID);
+      }
+      return;
+    }
+
+    if (!noteAudioRef.current) {
+      const audio = new Audio();
+      audio.loop = true;
+      audio.addEventListener('playing', () => setIsNoteAudioPlaying(true));
+      audio.addEventListener('pause', () => setIsNoteAudioPlaying(false));
+      audio.addEventListener('error', () => setIsNoteAudioPlaying(false));
+      noteAudioRef.current = audio;
+    }
+
+    audioFocusManager.requestFocus('music_preview', NOTE_VIEWER_AUDIO_ID, () => {
+      if (noteAudioRef.current) {
+        noteAudioRef.current.pause();
+      }
+      setIsNoteAudioPlaying(false);
+    });
+
+    const el = noteAudioRef.current;
+    if (el.src !== previewUrl) {
+      el.src = previewUrl;
+      el.currentTime = 0;
+    }
+    el.muted = false;
+    el.play().catch(() => setIsNoteAudioPlaying(false));
+  }, [showNoteViewer, showNoteEditor, activeNote?.musicPreviewUrl, isNoteAudioMuted]);
 
   // VOICE & VIDEO CALL STATE
   const [callType, setCallType] = useState<'voice' | 'video' | null>(null);
@@ -86,6 +198,30 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
 
   const activeConversation = cleanConversations.find((c) => c.id === selectedConvId);
 
+  // Sync activeConvId prop when jumping from a user profile
+  useEffect(() => {
+    if (activeConvId) {
+      setSelectedConvId(activeConvId);
+    }
+  }, [activeConvId]);
+
+  // Notify parent when opening/closing a conversation for live subcollection sync & read receipts
+  useEffect(() => {
+    if (selectedConvId && activeConversation) {
+      onOpenConversation?.(activeConversation);
+    } else if (!selectedConvId) {
+      onCloseConversation?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedConvId, activeConversation?.id]);
+
+  // Auto-scroll to latest message smoothly
+  useEffect(() => {
+    if (activeConversation?.messages?.length) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [activeConversation?.id, activeConversation?.messages?.length]);
+
   const filteredConversations = cleanConversations.filter((c) => {
     if (!searchQuery.trim()) return true;
     return (
@@ -105,7 +241,10 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
     setCallStatus('ended');
     setCallSeconds(0);
   }, 30);
-  useBackHandler(showNoteEditor, () => setShowNoteEditor(false), 30);
+  useBackHandler(showNoteViewer, () => {
+    setShowNoteViewer(false);
+    audioFocusManager.releaseFocus(NOTE_VIEWER_AUDIO_ID);
+  }, 29);
   useBackHandler(Boolean(selectedConvId), () => setSelectedConvId(''), 10);
 
   const handleSend = (e: React.FormEvent) => {
@@ -143,11 +282,22 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
     }
   };
 
-  const handleSaveNote = () => {
-    if (onUpdateUserStatusNote && newNoteText.trim()) {
-      onUpdateUserStatusNote(newNoteText.trim());
+  const handlePersistNote = (note: UserNote) => {
+    if (onSaveNote) {
+      onSaveNote(note);
+    } else if (onUpdateUserStatusNote) {
+      onUpdateUserStatusNote(note.text);
     }
-    setShowNoteEditor(false);
+  };
+
+  const handleRemoveNote = () => {
+    audioFocusManager.releaseFocus(NOTE_VIEWER_AUDIO_ID);
+    setShowNoteViewer(false);
+    if (onDeleteNote) {
+      onDeleteNote();
+    } else if (onUpdateUserStatusNote) {
+      onUpdateUserStatusNote('');
+    }
   };
 
   // Telephone Ring Tone Generator using Web Audio API
@@ -331,6 +481,134 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
           </button>
         </header>
 
+        {/* INSTAGRAM NOTES / TODAY VIBE BUBBLE ROW (Placed above search bar) */}
+        <div className="px-3 pt-6 pb-3 border-b border-zinc-900 overflow-x-auto no-scrollbar shrink-0 bg-black">
+          <div className="flex items-start gap-4 min-w-max">
+            {/* Current user Note */}
+            <div
+              onClick={() => {
+                if (activeNote) {
+                  setIsNoteAudioMuted(false);
+                  setShowNoteViewer(true);
+                } else {
+                  setShowNoteEditor(true);
+                }
+              }}
+              className="flex flex-col items-center gap-1 cursor-pointer group w-[74px]"
+            >
+              <div className="relative pt-1">
+                {/* Floating Note Bubble */}
+                <div
+                  className={`absolute -top-4.5 left-1/2 -translate-x-1/2 bg-[#262626] border border-zinc-700/80 text-[10px] px-2.5 py-1 rounded-2xl shadow-lg max-w-[82px] min-w-[48px] flex items-center justify-center gap-1 z-10 ${
+                    activeNote ? 'text-white font-medium' : 'text-zinc-400'
+                  }`}
+                >
+                  {activeNote ? (
+                    <>
+                      {activeNote.musicTrack && (
+                        <Music size={9} className="text-pink-400 shrink-0" />
+                      )}
+                      {activeNote.gifEmoji && !activeNote.text && (
+                        <span className="leading-none">{activeNote.gifEmoji}</span>
+                      )}
+                      <span className="truncate leading-tight">
+                        {activeNote.text
+                          ? activeNote.text
+                          : activeNote.musicTrack
+                          ? activeNote.musicTrack
+                          : activeNote.location
+                          ? activeNote.location
+                          : activeNote.gifLabel || 'Note'}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="truncate">Note...</span>
+                  )}
+                </div>
+
+                {/* Bubble tail dot */}
+                <span className="absolute -top-0.5 left-3 w-2 h-2 rounded-full bg-[#262626] border border-zinc-700/80 z-10" />
+
+                <div
+                  className={`w-14 h-14 rounded-full overflow-hidden border-2 transition-colors ${
+                    activeNote?.audience === 'close_friends'
+                      ? 'border-emerald-400'
+                      : activeNote
+                      ? 'border-zinc-600 group-hover:border-pink-500'
+                      : 'border-zinc-800 group-hover:border-zinc-600'
+                  }`}
+                >
+                  {activeNote?.mediaUrl && activeNote.mediaType === 'video' ? (
+                    <video
+                      src={activeNote.mediaUrl}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <img
+                      src={activeNote?.mediaUrl || currentUser.avatar}
+                      alt={currentUser.name}
+                      className="w-full h-full object-cover"
+                    />
+                  )}
+                </div>
+
+                {activeNote?.location && (
+                  <span
+                    className="absolute bottom-0 right-0 w-4.5 h-4.5 rounded-full bg-purple-600 border-2 border-black flex items-center justify-center"
+                    title={activeNote.location}
+                  >
+                    <MapPin size={9} className="text-white" />
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] text-zinc-400 mt-0.5 truncate max-w-[74px]">
+                {activeNote ? 'Your note' : 'Your note'}
+              </span>
+            </div>
+
+            {/* Real users' notes only (empty when no other real accounts exist yet) */}
+            {realNoteUsers.map((u) => {
+              const peerNote = u.note && !isNoteExpired(u.note, nowTick) ? u.note : null;
+              const bubbleText = peerNote?.text || peerNote?.musicTrack || u.todayVibeStatus;
+              if (!bubbleText) return null;
+              const peerPresence = resolvePresenceDisplay(presenceByUserId[u.id], nowTick);
+              return (
+                <div
+                  key={u.id}
+                  onClick={() => {
+                    const match = cleanConversations.find((c) => c.participant.id === u.id);
+                    if (match) setSelectedConvId(match.id);
+                  }}
+                  className="flex flex-col items-center gap-1 cursor-pointer group w-[74px]"
+                >
+                  <div className="relative pt-1">
+                    <div className="absolute -top-4.5 left-1/2 -translate-x-1/2 bg-[#262626] text-[10px] text-pink-200 font-medium px-2.5 py-1 rounded-2xl border border-zinc-700/80 shadow-lg max-w-[82px] flex items-center gap-1 z-10">
+                      {peerNote?.musicTrack && <Music size={9} className="text-pink-400 shrink-0" />}
+                      <span className="truncate leading-tight">{bubbleText}</span>
+                    </div>
+                    <span className="absolute -top-0.5 left-3 w-2 h-2 rounded-full bg-[#262626] border border-zinc-700/80 z-10" />
+                    <img
+                      src={peerNote?.mediaUrl || u.avatar}
+                      alt={u.name}
+                      className="w-14 h-14 rounded-full object-cover border-2 border-zinc-800 group-hover:border-purple-500 transition-colors"
+                    />
+                    {peerPresence.showGreenDot && (
+                      <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-black rounded-full" />
+                    )}
+                  </div>
+                  <span className="text-[11px] text-zinc-300 mt-0.5 max-w-[70px] truncate">
+                    {u.username}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
         {/* SEARCH BAR */}
         <div className="px-3 py-2.5 border-b border-zinc-900 shrink-0">
           <div className="relative">
@@ -342,57 +620,6 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
               placeholder="Search messages..."
               className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
             />
-          </div>
-        </div>
-
-        {/* INSTAGRAM NOTES / TODAY VIBE BUBBLE ROW */}
-        <div className="px-3 pt-5 pb-3 border-b border-zinc-900 overflow-x-auto no-scrollbar shrink-0">
-          <div className="flex items-center gap-4 min-w-max">
-            {/* Current user note */}
-            <div
-              onClick={() => setShowNoteEditor(true)}
-              className="flex flex-col items-center gap-1 cursor-pointer group"
-            >
-              <div className="relative">
-                {/* Note Bubble */}
-                <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-zinc-800 text-[10px] text-zinc-200 px-2 py-0.5 rounded-full whitespace-nowrap border border-zinc-700 shadow-md max-w-[75px] truncate">
-                  {currentUser.todayVibeStatus ? currentUser.todayVibeStatus.slice(0, 10) + '...' : 'Note...'}
-                </div>
-                <img
-                  src={currentUser.avatar}
-                  alt={currentUser.name}
-                  className="w-13 h-13 rounded-full object-cover border-2 border-zinc-800 group-hover:border-pink-500 transition-colors"
-                />
-              </div>
-              <span className="text-[11px] text-zinc-400 mt-1">Your note</span>
-            </div>
-
-            {/* Real users' notes only (empty when no other real accounts exist yet) */}
-            {realNoteUsers.map((u) => (
-              <div
-                key={u.id}
-                onClick={() => {
-                  const match = cleanConversations.find((c) => c.participant.id === u.id);
-                  if (match) setSelectedConvId(match.id);
-                }}
-                className="flex flex-col items-center gap-1 cursor-pointer group"
-              >
-                <div className="relative">
-                  <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-zinc-800 text-[10px] text-pink-300 font-medium px-2 py-0.5 rounded-full whitespace-nowrap border border-zinc-700 shadow-md max-w-[80px] truncate">
-                    {u.todayVibeStatus ? u.todayVibeStatus.slice(0, 11) + '...' : 'Vibing ✨'}
-                  </div>
-                  <img
-                    src={u.avatar}
-                    alt={u.name}
-                    className="w-13 h-13 rounded-full object-cover border-2 border-zinc-800 group-hover:border-purple-500 transition-colors"
-                  />
-                  <span className="absolute bottom-0 right-0 w-3 h-3 bg-green-500 border-2 border-black rounded-full" />
-                </div>
-                <span className="text-[11px] text-zinc-300 mt-1 max-w-[65px] truncate">
-                  {u.username}
-                </span>
-              </div>
-            ))}
           </div>
         </div>
 
@@ -413,6 +640,12 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
           ) : (
             filteredConversations.map((conv) => {
               const isSelected = conv.id === selectedConvId;
+              const convPresence = resolvePresenceDisplay(
+                presenceByUserId[conv.participant.id],
+                nowTick
+              );
+              const lastIsFromMe = conv.lastSenderId === currentUser.id;
+              const lastSeen = conv.lastMessageStatus === 'read';
               return (
                 <div
                   key={conv.id}
@@ -421,17 +654,19 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
                     isSelected ? 'bg-zinc-900/90' : 'hover:bg-zinc-900/50'
                   }`}
                 >
-                  <div className="relative">
+                  <div className="relative shrink-0">
                     <img
                       src={conv.participant.avatar}
                       alt={conv.participant.name}
                       className="w-12 h-12 rounded-full object-cover"
                     />
-                    <span className="absolute bottom-0 right-0 w-3 h-3 bg-green-500 border-2 border-black rounded-full" />
+                    {convPresence.showGreenDot && (
+                      <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-black rounded-full" />
+                    )}
                   </div>
 
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-sm text-white truncate">
                         {conv.participant.name}
                       </span>
@@ -439,16 +674,32 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
                         {conv.lastMessageTimestamp}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between mt-0.5">
-                      <p
-                        className={`text-xs truncate ${
-                          conv.unreadCount > 0 ? 'text-white font-semibold' : 'text-zinc-400'
-                        }`}
-                      >
-                        {conv.lastMessage}
-                      </p>
+                    <div className="flex items-center justify-between gap-2 mt-0.5">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        {lastIsFromMe && conv.lastMessage && (
+                          <span
+                            className={`inline-flex items-center justify-center rounded-full shrink-0 ${
+                              lastSeen
+                                ? 'text-emerald-400'
+                                : 'bg-zinc-300/75 text-[#111111] px-0.5'
+                            }`}
+                            title={lastSeen ? 'Seen' : 'Sent'}
+                          >
+                            <CheckCheck size={12} strokeWidth={2.5} />
+                          </span>
+                        )}
+                        <p
+                          className={`text-xs truncate ${
+                            conv.unreadCount > 0 ? 'text-white font-semibold' : 'text-zinc-400'
+                          }`}
+                        >
+                          {conv.lastMessage || convPresence.statusText}
+                        </p>
+                      </div>
                       {conv.unreadCount > 0 && (
-                        <span className="w-2 h-2 rounded-full bg-pink-500 shrink-0" />
+                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-pink-500 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                          {conv.unreadCount}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -466,6 +717,12 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
         }`}
       >
         {activeConversation ? (
+          (() => {
+            const activePresence = resolvePresenceDisplay(
+              presenceByUserId[activeConversation.participant.id],
+              nowTick
+            );
+            return (
           <>
             {/* CHAT HEADER */}
             <div className="px-3.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-zinc-800 flex items-center justify-between bg-black/90 backdrop-blur-md shrink-0">
@@ -479,34 +736,42 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
                   <ChevronLeft size={22} />
                 </button>
 
-                <div className="relative">
+                <div className="relative shrink-0">
                   <img
                     src={activeConversation.participant.avatar}
                     alt={activeConversation.participant.name}
                     className="w-10 h-10 rounded-full object-cover"
                   />
-                  <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-green-500 border-2 border-black rounded-full" />
+                  {activePresence.showGreenDot && (
+                    <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 border-2 border-black rounded-full" />
+                  )}
                 </div>
 
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-semibold text-sm text-white">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-semibold text-sm text-white truncate">
                       {activeConversation.participant.name}
                     </span>
                     {activeConversation.participant.verified && (
-                      <span className="w-3 h-3 bg-blue-500 text-white rounded-full flex items-center justify-center text-[8px] font-bold">
+                      <span className="w-3 h-3 bg-blue-500 text-white rounded-full flex items-center justify-center text-[8px] font-bold shrink-0">
                         ✓
                       </span>
                     )}
                   </div>
-                  <span className="text-[11px] text-zinc-400">
-                    @{activeConversation.participant.username} • Active now
+                  <span
+                    className={`text-[11px] block truncate ${
+                      activePresence.isOnline
+                        ? 'text-emerald-400 font-medium'
+                        : 'text-zinc-400'
+                    }`}
+                  >
+                    {activePresence.statusText}
                   </span>
                 </div>
               </div>
 
               {/* ACTION ICONS: CALL & VIDEO CALL */}
-              <div className="flex items-center gap-2 text-zinc-300">
+              <div className="flex items-center gap-2 text-zinc-300 shrink-0">
                 <button
                   onClick={() => startCall('voice')}
                   className="hover:text-pink-400 p-2 rounded-full hover:bg-zinc-900 transition-all active:scale-90"
@@ -535,31 +800,47 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
               {/* Profile summary in chat */}
               <div className="flex flex-col items-center justify-center py-6 text-center border-b border-zinc-900 mb-4">
-                <img
-                  src={activeConversation.participant.avatar}
-                  alt={activeConversation.participant.name}
-                  className="w-20 h-20 rounded-full object-cover border-2 border-pink-500/50 mb-2"
-                />
+                <div className="relative mb-2">
+                  <img
+                    src={activeConversation.participant.avatar}
+                    alt={activeConversation.participant.name}
+                    className="w-20 h-20 rounded-full object-cover border-2 border-pink-500/50"
+                  />
+                  {activePresence.showGreenDot && (
+                    <span className="absolute bottom-1 right-1 w-4 h-4 bg-emerald-500 border-2 border-black rounded-full" />
+                  )}
+                </div>
                 <h3 className="font-bold text-white text-base">
                   {activeConversation.participant.name}
                 </h3>
                 <p className="text-xs text-zinc-400">
-                  @{activeConversation.participant.username} • Movixa
+                  @{activeConversation.participant.username}
                 </p>
-                <p className="text-xs text-zinc-500 mt-1 max-w-xs">
-                  {activeConversation.participant.bio}
+                <p
+                  className={`text-[11px] mt-1 ${
+                    activePresence.isOnline ? 'text-emerald-400 font-medium' : 'text-zinc-500'
+                  }`}
+                >
+                  {activePresence.statusText}
                 </p>
+                {activeConversation.participant.bio && (
+                  <p className="text-xs text-zinc-500 mt-1 max-w-xs">
+                    {activeConversation.participant.bio}
+                  </p>
+                )}
               </div>
 
               {/* Messages List */}
               {activeConversation.messages.map((msg) => {
                 const isMe = msg.senderId === currentUser.id;
+                const isSeen = Boolean(msg.seenAt) || msg.status === 'read';
+                const isFailed = msg.status === 'failed';
                 return (
                   <div
                     key={msg.id}
                     className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
                   >
-                    <div className="relative group max-w-[75%] md:max-w-[60%]">
+                    <div className="relative group max-w-[78%] md:max-w-[60%]">
                       {msg.mediaUrl ? (
                         <div className="rounded-2xl overflow-hidden border border-zinc-800 shadow-md">
                           <img
@@ -567,19 +848,49 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
                             alt="Media attachment"
                             className="max-h-64 object-cover"
                           />
-                          {msg.text && (
-                            <p className="p-2.5 text-xs bg-zinc-900 text-white">{msg.text}</p>
+                          {(msg.text || isMe) && (
+                            <div
+                              className={`px-3 py-2 text-xs flex items-end justify-between gap-2 ${
+                                isMe
+                                  ? 'bg-gradient-to-r from-pink-600 to-purple-600 text-white'
+                                  : 'bg-zinc-900 text-white'
+                              }`}
+                            >
+                              <p className="break-words">{msg.text}</p>
+                              {isMe && !isFailed && (
+                                <CheckCheck
+                                  size={14}
+                                  strokeWidth={2.5}
+                                  aria-label={isSeen ? 'Seen' : 'Sent'}
+                                  className={`shrink-0 mb-0.5 ${
+                                    isSeen ? 'text-emerald-400' : 'text-[#111111]'
+                                  }`}
+                                />
+                              )}
+                            </div>
                           )}
                         </div>
                       ) : (
                         <div
-                          className={`px-4 py-2.5 rounded-2xl text-sm leading-relaxed shadow-sm ${
+                          className={`px-4 py-2.5 rounded-2xl text-sm leading-relaxed shadow-sm flex items-end gap-2 ${
                             isMe
-                              ? 'bg-gradient-to-r from-pink-600 to-purple-600 text-white rounded-br-xs'
+                              ? isFailed
+                                ? 'bg-rose-950/90 border border-rose-500/60 text-white rounded-br-xs'
+                                : 'bg-gradient-to-r from-pink-600 to-purple-600 text-white rounded-br-xs'
                               : 'bg-zinc-900 text-zinc-100 rounded-bl-xs border border-zinc-800'
                           }`}
                         >
-                          <p>{msg.text}</p>
+                          <p className="break-words">{msg.text}</p>
+                          {isMe && !isFailed && (
+                            <CheckCheck
+                              size={14}
+                              strokeWidth={2.5}
+                              aria-label={isSeen ? 'Seen' : 'Sent'}
+                              className={`shrink-0 mb-0.5 ${
+                                isSeen ? 'text-emerald-400' : 'text-[#111111]'
+                              }`}
+                            />
+                          )}
                         </div>
                       )}
 
@@ -608,17 +919,57 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
                       </button>
                     </div>
 
-                    <span className="text-[10px] text-zinc-600 mt-1 px-1 flex items-center gap-1">
-                      <span>{msg.timestamp}</span>
-                      {isMe && <CheckCheck size={11} className="text-pink-400" />}
-                    </span>
+                    {isFailed ? (
+                      <button
+                        type="button"
+                        onClick={() => onRetryMessage?.(activeConversation.id, msg)}
+                        className="mt-1 px-1 flex items-center gap-1 text-[11px] font-medium text-rose-400 hover:text-rose-300"
+                      >
+                        <AlertCircle size={12} />
+                        <span>Failed to send • Tap to retry</span>
+                      </button>
+                    ) : (
+                      <span className="text-[10px] text-zinc-500 mt-1 px-1 flex items-center gap-1">
+                        <span>{msg.timestamp}</span>
+                        {isMe && isSeen && (
+                          <span className="text-emerald-400 font-medium">Seen</span>
+                        )}
+                        {isMe && !isSeen && msg.status === 'delivered' && (
+                          <span>Delivered</span>
+                        )}
+                        {isMe && !isSeen && msg.status === 'sending' && (
+                          <span>Sending…</span>
+                        )}
+                      </span>
+                    )}
                   </div>
                 );
               })}
+              <div ref={messagesEndRef} />
             </div>
 
+            {/* Inline delivery error banner (never silent failure) */}
+            {sendError && (
+              <div className="px-3 py-2 bg-rose-950/90 border-t border-rose-500/40 flex items-center justify-between gap-2 text-xs text-rose-200">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle size={14} className="text-rose-400 shrink-0" />
+                  <span className="truncate">{sendError}</span>
+                </div>
+                {onDismissSendError && (
+                  <button
+                    type="button"
+                    onClick={onDismissSendError}
+                    className="p-0.5 text-rose-300 hover:text-white shrink-0"
+                    aria-label="Dismiss error"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* MESSAGE INPUT BAR */}
-            <form onSubmit={handleSend} className="p-3 border-t border-zinc-800 bg-black">
+            <form onSubmit={handleSend} className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-zinc-800 bg-black">
               <div className="flex items-center gap-2 bg-zinc-900 border border-zinc-700/80 rounded-full px-3 py-1.5">
                 <button
                   type="button"
@@ -667,6 +1018,8 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
               </div>
             </form>
           </>
+            );
+          })()
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-zinc-500">
             <div className="w-20 h-20 rounded-full border-2 border-dashed border-zinc-700 flex items-center justify-center mb-3 text-zinc-400">
@@ -680,49 +1033,190 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
         )}
       </div>
 
-      {/* NOTE EDIT MODAL */}
-      {showNoteEditor && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-700 rounded-2xl p-5 max-w-sm w-full space-y-4">
-            <div className="flex items-center gap-2 text-pink-400 font-semibold text-sm">
-              <Sparkles size={16} />
-              <span>Share a Vibe Note</span>
+      {/* FULL-SCREEN NOTE VIEWER SHEET (Tap on active Note bubble) */}
+      {showNoteViewer && activeNote && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex flex-col justify-end animate-in fade-in duration-150"
+          onClick={() => {
+            setShowNoteViewer(false);
+            audioFocusManager.releaseFocus(NOTE_VIEWER_AUDIO_ID);
+          }}
+        >
+          <div
+            className="w-full bg-[#121212] border-t border-zinc-800 rounded-t-3xl px-5 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-center">
+              <div className="w-10 h-1 rounded-full bg-zinc-700" />
             </div>
 
-            <p className="text-xs text-zinc-400">
-              Your note appears in your friends’ inbox for 24 hours.
-            </p>
-
-            <textarea
-              value={newNoteText}
-              onChange={(e) => setNewNoteText(e.target.value)}
-              placeholder="What’s on your mind? e.g. Listening to lo-fi beats 🎧"
-              rows={3}
-              maxLength={60}
-              className="w-full bg-black border border-zinc-700 rounded-xl p-3 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-pink-500"
-            />
-            <div className="flex justify-between items-center text-xs text-zinc-500">
-              <span>{60 - newNoteText.length} characters left</span>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs text-zinc-400">
+                {activeNote.audience === 'close_friends' ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+                    <Star size={12} className="fill-emerald-400" /> Close Friends
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-zinc-300 font-medium">
+                    <Users size={12} /> Friends
+                  </span>
+                )}
+                <span>•</span>
+                <span>{formatStoryTimestamp(activeNote.createdAt, nowTick)}</span>
+                <span>•</span>
+                <span className="text-zinc-500">{getNoteTimeRemainingLabel(activeNote, nowTick)}</span>
+              </div>
               <button
                 type="button"
-                onClick={() => setShowNoteEditor(false)}
-                className="px-3 py-1.5 text-xs text-zinc-400 hover:text-white"
+                onClick={() => {
+                  setShowNoteViewer(false);
+                  audioFocusManager.releaseFocus(NOTE_VIEWER_AUDIO_ID);
+                }}
+                aria-label="Close note viewer"
+                className="p-1 text-zinc-400 hover:text-white"
               >
-                Cancel
+                <X size={20} />
+              </button>
+            </div>
+
+            {/* Centered Bubble + Avatar Preview */}
+            <div className="flex flex-col items-center py-2">
+              <div className="max-w-[280px] bg-[#262626] border border-zinc-700/80 rounded-3xl px-5 py-3.5 text-center space-y-2 shadow-xl">
+                {(activeNote.gifUrl || activeNote.gifLabel) && (
+                  <div className="flex justify-center">
+                    {activeNote.gifUrl ? (
+                      <img
+                        src={activeNote.gifUrl}
+                        alt={activeNote.gifLabel || 'Note GIF'}
+                        className="h-20 max-w-[200px] rounded-xl object-cover border border-white/10"
+                      />
+                    ) : (
+                      <div
+                        className={`px-3 py-1.5 rounded-2xl bg-gradient-to-r ${
+                          activeNote.gifBg || 'from-pink-600 to-purple-600'
+                        } flex items-center gap-1.5`}
+                      >
+                        <span className="text-xl animate-bounce">{activeNote.gifEmoji || '✨'}</span>
+                        <span className="text-xs font-bold text-white">{activeNote.gifLabel}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeNote.text && (
+                  <p className="text-[15px] font-medium text-white leading-snug break-words">
+                    {activeNote.text}
+                  </p>
+                )}
+
+                {activeNote.location && (
+                  <div className="inline-flex items-center gap-1 text-[11px] text-purple-300 bg-purple-500/15 border border-purple-500/30 px-2.5 py-0.5 rounded-full">
+                    <MapPin size={11} className="text-purple-400" />
+                    <span>{activeNote.location}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col items-start self-start ml-[38%] -mt-0.5 mb-1 gap-1 pointer-events-none">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#262626] border border-zinc-700/70" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[#262626] border border-zinc-700/70 -ml-1" />
+              </div>
+
+              <div
+                className={`w-24 h-24 rounded-full overflow-hidden border-2 ${
+                  activeNote.audience === 'close_friends' ? 'border-emerald-400' : 'border-zinc-700'
+                }`}
+              >
+                {activeNote.mediaUrl && activeNote.mediaType === 'video' ? (
+                  <video
+                    src={activeNote.mediaUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <img
+                    src={activeNote.mediaUrl || currentUser.avatar}
+                    alt={currentUser.name}
+                    className="w-full h-full object-cover"
+                  />
+                )}
+              </div>
+              <p className="text-xs font-semibold text-white mt-2">@{currentUser.username}</p>
+            </div>
+
+            {/* Attached Music Bar with Single Audio Focus Mute/Unmute */}
+            {activeNote.musicTrack && (
+              <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-3 flex items-center gap-3">
+                <img
+                  src={activeNote.musicCoverUrl || currentUser.avatar}
+                  alt={activeNote.musicTrack}
+                  className={`w-11 h-11 rounded-xl object-cover shrink-0 ${
+                    isNoteAudioPlaying && !isNoteAudioMuted ? 'ring-2 ring-pink-500/70' : ''
+                  }`}
+                />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold text-white truncate">
+                    {activeNote.musicTrack}
+                  </p>
+                  <p className="text-xs text-zinc-400 truncate">
+                    {activeNote.musicArtist || 'Unknown Artist'}
+                  </p>
+                </div>
+                {activeNote.musicPreviewUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setIsNoteAudioMuted((m) => !m)}
+                    aria-label={isNoteAudioMuted ? 'Unmute note song' : 'Mute note song'}
+                    className="w-9 h-9 rounded-full bg-zinc-800 hover:bg-zinc-700 text-white flex items-center justify-center shrink-0"
+                  >
+                    {isNoteAudioMuted ? (
+                      <VolumeX size={16} />
+                    ) : (
+                      <Volume2 size={16} className="text-pink-400" />
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Actions */}
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNoteViewer(false);
+                  audioFocusManager.releaseFocus(NOTE_VIEWER_AUDIO_ID);
+                  setShowNoteEditor(true);
+                }}
+                className="w-full py-3 rounded-xl bg-[#0095f6] hover:bg-[#1aa1f7] text-white text-sm font-semibold transition-colors"
+              >
+                Leave a new note
               </button>
               <button
                 type="button"
-                onClick={handleSaveNote}
-                className="px-4 py-1.5 bg-gradient-to-r from-pink-500 to-purple-600 text-white font-semibold text-xs rounded-xl shadow"
+                onClick={handleRemoveNote}
+                className="w-full py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-rose-400 text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors"
               >
-                Share Note ✨
+                <Trash2 size={15} />
+                <span>Delete note</span>
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* FULL-SCREEN INSTAGRAM-STYLE NOTE CREATOR */}
+      {showNoteEditor && (
+        <NoteCreatorModal
+          currentUser={currentUser}
+          existingNote={activeNote}
+          onSaveNote={handlePersistNote}
+          onDeleteNote={handleRemoveNote}
+          onClose={() => setShowNoteEditor(false)}
+        />
       )}
 
       {/* VOICE CALL MODAL */}
