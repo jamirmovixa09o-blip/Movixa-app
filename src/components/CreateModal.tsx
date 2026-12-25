@@ -39,6 +39,11 @@ import {
 import { useBackHandler } from '../utils/backNavigation';
 import { audioFocusManager } from '../utils/audioFocusManager';
 import { clampCropOffset, getCropMediaStyle } from '../utils/cropTransform';
+import {
+  captureVideoPosterDataUrl,
+  isLikelyImageUrl,
+  persistLocalVideoFile,
+} from '../utils/localVideoStore';
 import confetti from 'canvas-confetti';
 
 interface CreateModalProps {
@@ -57,6 +62,8 @@ interface CreateModalProps {
 interface GalleryMediaItem {
   id: string;
   url: string;
+  previewUrl?: string;
+  posterUrl?: string;
   type: 'image' | 'video';
   duration?: string;
   favorite?: boolean;
@@ -475,17 +482,27 @@ export const CreateModal: React.FC<CreateModalProps> = ({
     files.forEach((file, idx) => {
       const isVideo = file.type.startsWith('video/');
       if (isVideo) {
-        const url = URL.createObjectURL(file);
-        added.push({
-          id: `dev_${Date.now()}_${idx}`,
-          url,
-          type: 'video',
-          duration: '0:15',
-          label: file.name,
-          isDevice: true,
-        });
-        pending--;
-        if (pending === 0) finalize();
+        Promise.all([
+          persistLocalVideoFile(file),
+          captureVideoPosterDataUrl(file),
+        ])
+          .then(([durableUrl, posterDataUrl]) => {
+            const livePreview = URL.createObjectURL(file);
+            added.push({
+              id: `dev_${Date.now()}_${idx}`,
+              url: durableUrl,
+              previewUrl: livePreview,
+              posterUrl: posterDataUrl || undefined,
+              type: 'video',
+              duration: '0:15',
+              label: file.name,
+              isDevice: true,
+            });
+          })
+          .finally(() => {
+            pending--;
+            if (pending === 0) finalize();
+          });
       } else {
         const reader = new FileReader();
         reader.onload = (ev) => {
@@ -734,6 +751,9 @@ export const CreateModal: React.FC<CreateModalProps> = ({
     const images = selectedItems.map((item) => item.url);
     const nowMs = Date.now();
     const createdAtIso = new Date(nowMs).toISOString();
+    const firstVideoItem = selectedItems.find((item) => item.type === 'video');
+    const firstImageItem = selectedItems.find((item) => item.type === 'image');
+    const resolvedPoster = firstVideoItem?.posterUrl || firstImageItem?.url;
     const newPost: Post = {
       id: `post_${nowMs}`,
       userId: currentUser.id,
@@ -744,6 +764,10 @@ export const CreateModal: React.FC<CreateModalProps> = ({
         ? { name: locationName.trim(), lat: 0, lng: 0 }
         : undefined,
       images,
+      mediaType: firstVideoItem ? 'video' : 'image',
+      isReel: Boolean(firstVideoItem),
+      videoUrl: firstVideoItem?.url,
+      posterUrl: isLikelyImageUrl(resolvedPoster) ? resolvedPoster : undefined,
       caption: caption.trim(),
       likesCount: 0,
       isLiked: false,
@@ -873,7 +897,8 @@ export const CreateModal: React.FC<CreateModalProps> = ({
               >
                 {activeItem.type === 'video' ? (
                   <video
-                    src={activeItem.url}
+                    src={activeItem.previewUrl || activeItem.url}
+                    poster={isLikelyImageUrl(activeItem.posterUrl) ? activeItem.posterUrl : undefined}
                     autoPlay
                     loop
                     muted
@@ -1051,7 +1076,8 @@ export const CreateModal: React.FC<CreateModalProps> = ({
                   >
                     {item.type === 'video' ? (
                       <video
-                        src={item.url}
+                        src={item.previewUrl || item.url}
+                        poster={isLikelyImageUrl(item.posterUrl) ? item.posterUrl : undefined}
                         muted
                         playsInline
                         preload="metadata"
@@ -1203,7 +1229,8 @@ export const CreateModal: React.FC<CreateModalProps> = ({
             >
               {activeItem.type === 'video' ? (
                 <video
-                  src={activeItem.url}
+                  src={activeItem.previewUrl || activeItem.url}
+                  poster={isLikelyImageUrl(activeItem.posterUrl) ? activeItem.posterUrl : undefined}
                   autoPlay
                   loop
                   muted
@@ -1588,6 +1615,9 @@ export const CreateModal: React.FC<CreateModalProps> = ({
             const images = selectedItems.map((item) => item.url);
             const nowMs = Date.now();
             const createdAtIso = new Date(nowMs).toISOString();
+            const firstVideoItem = selectedItems.find((item) => item.type === 'video');
+            const firstImageItem = selectedItems.find((item) => item.type === 'image');
+            const resolvedPoster = firstVideoItem?.posterUrl || firstImageItem?.url;
             const newPost: Post = {
               id: `post_${nowMs}`,
               userId: currentUser.id,
@@ -1596,6 +1626,10 @@ export const CreateModal: React.FC<CreateModalProps> = ({
               verified: Boolean(currentUser.verified),
               location: payload.location,
               images,
+              mediaType: firstVideoItem ? 'video' : 'image',
+              isReel: Boolean(firstVideoItem),
+              videoUrl: firstVideoItem?.url,
+              posterUrl: isLikelyImageUrl(resolvedPoster) ? resolvedPoster : undefined,
               caption: payload.caption,
               likesCount: 0,
               isLiked: false,
@@ -1669,14 +1703,21 @@ export const CreateModal: React.FC<CreateModalProps> = ({
 
             // Real internal cross-post to Reels feed when selected on a video
             if (payload.alsoShareOn.includes('reels_feed') && activeItem.type === 'video') {
+              const safePoster =
+                isLikelyImageUrl(activeItem.posterUrl)
+                  ? activeItem.posterUrl
+                  : isLikelyImageUrl(firstImageItem?.url)
+                    ? firstImageItem.url
+                    : '';
               const crossReel: Reel = {
                 id: `reel_cross_${Date.now()}`,
+                sourcePostId: newPost.id,
                 userId: currentUser.id,
                 username: currentUser.username,
                 userAvatar: currentUser.avatar,
                 verified: Boolean(currentUser.verified),
                 videoUrl: activeItem.url,
-                posterUrl: activeItem.url,
+                posterUrl: safePoster,
                 caption: payload.caption,
                 likesCount: 0,
                 isLiked: false,
@@ -1690,6 +1731,8 @@ export const CreateModal: React.FC<CreateModalProps> = ({
                 musicPreviewUrl: selectedMusic?.previewUrl,
                 musicCoverUrl: selectedMusic?.artworkUrl || selectedMusic?.coverUrl,
                 location: payload.location,
+                mediaType: 'video',
+                isReel: true,
                 comments: [],
                 cropTransform: currentCropTransform,
               };

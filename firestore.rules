@@ -122,6 +122,7 @@ service cloud.firestore {
           'verified',
           'todayVibeStatus',
           'statusEmoji',
+          'isPrivate',
           'updatedAt'
         ])
         && data.username == usernameKey
@@ -141,6 +142,7 @@ service cloud.firestore {
         && data.todayVibeStatus.size() <= 120
         && data.statusEmoji is string
         && data.statusEmoji.size() <= 16
+        && (!('isPrivate' in data) || data.isPrivate is bool)
         && data.updatedAt == request.time;
     }
 
@@ -170,7 +172,7 @@ service cloud.firestore {
         && isValidId(data.itemId)
         && isValidId(data.userId)
         && isValidId(data.ownerId)
-        && (data.itemType == 'post' || data.itemType == 'reel' || data.itemType == 'story')
+        && (data.itemType == 'post' || data.itemType == 'reel' || data.itemType == 'story' || data.itemType == 'comment')
         && pairId == data.itemId + '__' + data.userId
         && data.createdAt == request.time;
     }
@@ -196,6 +198,8 @@ service cloud.firestore {
           'verified',
           'text',
           'ownerId',
+          'parentCommentId',
+          'replyToUsername',
           'createdAt'
         ])
         && isValidId(data.itemId)
@@ -210,6 +214,8 @@ service cloud.firestore {
         && data.text.size() >= 1
         && data.text.size() <= 500
         && isValidId(data.ownerId)
+        && (!('parentCommentId' in data) || (data.parentCommentId is string && data.parentCommentId.size() <= 80))
+        && (!('replyToUsername' in data) || (data.replyToUsername is string && data.replyToUsername.size() <= 40))
         && data.createdAt == request.time;
     }
 
@@ -246,6 +252,8 @@ service cloud.firestore {
           'type',
           'itemId',
           'itemType',
+          'commentId',
+          'parentCommentId',
           'commentPreview',
           'targetMediaUrl',
           'read',
@@ -262,9 +270,11 @@ service cloud.firestore {
         && data.actorName.size() <= 60
         && isSafeUrl(data.actorAvatar)
         && data.actorVerified is bool
-        && (data.type == 'like' || data.type == 'comment' || data.type == 'follow')
+        && (data.type == 'like' || data.type == 'story_like' || data.type == 'comment' || data.type == 'reply' || data.type == 'comment_like' || data.type == 'follow' || data.type == 'follow_request')
         && (!('itemId' in data) || (data.itemId is string && data.itemId.size() <= 80))
         && (!('itemType' in data) || (data.itemType is string && data.itemType.size() <= 20))
+        && (!('commentId' in data) || (data.commentId is string && data.commentId.size() <= 80))
+        && (!('parentCommentId' in data) || (data.parentCommentId is string && data.parentCommentId.size() <= 80))
         && (!('commentPreview' in data) || (data.commentPreview is string && data.commentPreview.size() <= 200))
         && (!('targetMediaUrl' in data) || isSafeUrl(data.targetMediaUrl))
         && data.read is bool;
@@ -311,6 +321,18 @@ service cloud.firestore {
           'lastMessageAt',
           'unreadByA',
           'unreadByB',
+          'themeId',
+          'nicknameA',
+          'nicknameB',
+          'mutedByA',
+          'mutedByB',
+          'disappearingMode',
+          'readReceiptsEnabledA',
+          'readReceiptsEnabledB',
+          'restrictCallsA',
+          'restrictCallsB',
+          'chatLockedA',
+          'chatLockedB',
           'updatedAt'
         ])
         && data.threadId == threadId
@@ -334,6 +356,18 @@ service cloud.firestore {
         && data.lastMessageAt is timestamp
         && data.unreadByA is int && data.unreadByA >= 0
         && data.unreadByB is int && data.unreadByB >= 0
+        && (!('themeId' in data) || (data.themeId is string && data.themeId.size() <= 40))
+        && (!('nicknameA' in data) || (data.nicknameA is string && data.nicknameA.size() <= 40))
+        && (!('nicknameB' in data) || (data.nicknameB is string && data.nicknameB.size() <= 40))
+        && (!('mutedByA' in data) || data.mutedByA is bool)
+        && (!('mutedByB' in data) || data.mutedByB is bool)
+        && (!('disappearingMode' in data) || (data.disappearingMode == 'off' || data.disappearingMode == '24h' || data.disappearingMode == '7d' || data.disappearingMode == 'after_read'))
+        && (!('readReceiptsEnabledA' in data) || data.readReceiptsEnabledA is bool)
+        && (!('readReceiptsEnabledB' in data) || data.readReceiptsEnabledB is bool)
+        && (!('restrictCallsA' in data) || data.restrictCallsA is bool)
+        && (!('restrictCallsB' in data) || data.restrictCallsB is bool)
+        && (!('chatLockedA' in data) || data.chatLockedA is bool)
+        && (!('chatLockedB' in data) || data.chatLockedB is bool)
         && data.updatedAt == request.time;
     }
 
@@ -358,6 +392,7 @@ service cloud.firestore {
           'deliveredAt',
           'seenAt',
           'reaction',
+          'isSystem',
           'createdAt'
         ])
         && data.id == messageId
@@ -372,6 +407,7 @@ service cloud.firestore {
         && (!('deliveredAt' in data) || data.deliveredAt == null || data.deliveredAt is timestamp)
         && (!('seenAt' in data) || data.seenAt == null || data.seenAt is timestamp)
         && (!('reaction' in data) || (data.reaction is string && data.reaction.size() <= 16))
+        && (!('isSystem' in data) || data.isSystem is bool)
         && data.createdAt is timestamp;
     }
 
@@ -382,6 +418,208 @@ service cloud.firestore {
         && isValidId(data.userId)
         && data.isOnline is bool
         && data.lastActiveAt == request.time;
+    }
+
+    function isValidFollowRequest(pairId, data) {
+      return data.keys().hasAll([
+          'requesterId',
+          'requesterUsername',
+          'requesterName',
+          'requesterAvatar',
+          'requesterVerified',
+          'targetId',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'requesterId',
+          'requesterUsername',
+          'requesterName',
+          'requesterAvatar',
+          'requesterVerified',
+          'targetId',
+          'status',
+          'createdAt'
+        ])
+        && isValidId(data.requesterId)
+        && isValidId(data.targetId)
+        && data.requesterId != data.targetId
+        && pairId == data.requesterId + '__' + data.targetId
+        && data.requesterUsername is string && data.requesterUsername.size() >= 1 && data.requesterUsername.size() <= 40
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 60
+        && isSafeUrl(data.requesterAvatar)
+        && data.requesterVerified is bool
+        && data.status == 'pending'
+        && data.createdAt == request.time;
+    }
+
+    function isValidBlock(pairId, data) {
+      return data.keys().hasAll(['blockerId', 'blockedId', 'createdAt'])
+        && data.keys().hasOnly(['blockerId', 'blockedId', 'createdAt'])
+        && isValidId(data.blockerId)
+        && isValidId(data.blockedId)
+        && data.blockerId != data.blockedId
+        && pairId == data.blockerId + '__' + data.blockedId
+        && data.createdAt == request.time;
+    }
+
+    function isValidChatTheme(threadId, data) {
+      return data.keys().hasAll(['threadId', 'themeId', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['threadId', 'themeId', 'themeImageData', 'updatedBy', 'updatedAt'])
+        && data.threadId == threadId
+        && isValidId(data.threadId)
+        && data.themeId is string && data.themeId.size() >= 1 && data.themeId.size() <= 40
+        && (!('themeImageData' in data) || data.themeImageData == null || (data.themeImageData is string && data.themeImageData.size() <= 200000 && (data.themeImageData.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$') || isSafeUrl(data.themeImageData))))
+        && isValidId(data.updatedBy)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidGroupChat(groupId, data) {
+      return data.keys().hasAll(['id', 'name', 'creatorId', 'memberIds', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'creatorId', 'memberIds', 'createdAt'])
+        && data.id == groupId
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && isValidId(data.creatorId)
+        && data.memberIds is list && data.memberIds.size() >= 2 && data.memberIds.size() <= 50
+        && data.createdAt == request.time;
+    }
+
+    function isSafeMediaUrl(url) {
+      return url is string
+        && url.size() <= 1000
+        && (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidReel(reelId, data) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'username',
+          'userAvatar',
+          'verified',
+          'videoUrl',
+          'posterUrl',
+          'caption',
+          'musicTrack',
+          'musicArtist',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'username',
+          'userAvatar',
+          'verified',
+          'videoUrl',
+          'posterUrl',
+          'caption',
+          'musicTrackId',
+          'musicTrack',
+          'musicArtist',
+          'musicPreviewUrl',
+          'musicCoverUrl',
+          'filter',
+          'privacy',
+          'authorId',
+          'isPrivate',
+          'mediaType',
+          'isReel',
+          'sourcePostId',
+          'locationName',
+          'locationLat',
+          'locationLng',
+          'createdAt'
+        ])
+        && data.id == reelId
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
+        && isSafeUrl(data.userAvatar)
+        && data.verified is bool
+        && isSafeMediaUrl(data.videoUrl)
+        && isSafeMediaUrl(data.posterUrl)
+        && data.caption is string && data.caption.size() <= 2000
+        && (!('musicTrackId' in data) || (data.musicTrackId is string && data.musicTrackId.size() <= 120))
+        && data.musicTrack is string && data.musicTrack.size() <= 120
+        && data.musicArtist is string && data.musicArtist.size() <= 120
+        && (!('musicPreviewUrl' in data) || isSafeMediaUrl(data.musicPreviewUrl))
+        && (!('musicCoverUrl' in data) || isSafeMediaUrl(data.musicCoverUrl))
+        && (!('filter' in data) || (data.filter is string && data.filter.size() <= 120))
+        && (!('privacy' in data) || (data.privacy == 'public' || data.privacy == 'close_friends' || data.privacy == 'followers'))
+        && (!('authorId' in data) || isValidId(data.authorId))
+        && (!('isPrivate' in data) || data.isPrivate is bool)
+        && (!('mediaType' in data) || (data.mediaType == 'video' || data.mediaType == 'image'))
+        && (!('isReel' in data) || data.isReel is bool)
+        && (!('sourcePostId' in data) || (data.sourcePostId is string && data.sourcePostId.size() <= 120))
+        && (!('locationName' in data) || (data.locationName is string && data.locationName.size() <= 120))
+        && (!('locationLat' in data) || (data.locationLat is number))
+        && (!('locationLng' in data) || (data.locationLng is number))
+        && data.createdAt == request.time;
+    }
+
+    function isValidPost(postId, data) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'username',
+          'userAvatar',
+          'verified',
+          'images',
+          'caption',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'username',
+          'userAvatar',
+          'verified',
+          'images',
+          'authorId',
+          'isPrivate',
+          'mediaType',
+          'isReel',
+          'videoUrl',
+          'posterUrl',
+          'caption',
+          'musicTrackId',
+          'musicTrack',
+          'musicArtist',
+          'musicPreviewUrl',
+          'musicCoverUrl',
+          'audience',
+          'aspectRatio',
+          'locationName',
+          'locationLat',
+          'locationLng',
+          'createdAt'
+        ])
+        && data.id == postId
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
+        && isSafeUrl(data.userAvatar)
+        && data.verified is bool
+        && data.images is list && data.images.size() >= 1 && data.images.size() <= 10
+        && (!('authorId' in data) || isValidId(data.authorId))
+        && (!('isPrivate' in data) || data.isPrivate is bool)
+        && (!('mediaType' in data) || (data.mediaType == 'video' || data.mediaType == 'image'))
+        && (!('isReel' in data) || data.isReel is bool)
+        && (!('videoUrl' in data) || isSafeMediaUrl(data.videoUrl))
+        && (!('posterUrl' in data) || isSafeMediaUrl(data.posterUrl))
+        && data.caption is string && data.caption.size() <= 2000
+        && (!('musicTrackId' in data) || (data.musicTrackId is string && data.musicTrackId.size() <= 120))
+        && (!('musicTrack' in data) || (data.musicTrack is string && data.musicTrack.size() <= 120))
+        && (!('musicArtist' in data) || (data.musicArtist is string && data.musicArtist.size() <= 120))
+        && (!('musicPreviewUrl' in data) || isSafeMediaUrl(data.musicPreviewUrl))
+        && (!('musicCoverUrl' in data) || isSafeMediaUrl(data.musicCoverUrl))
+        && (!('audience' in data) || (data.audience == 'everyone' || data.audience == 'followers' || data.audience == 'close_friends'))
+        && (!('aspectRatio' in data) || (data.aspectRatio == 'square' || data.aspectRatio == 'portrait' || data.aspectRatio == 'landscape'))
+        && (!('locationName' in data) || (data.locationName is string && data.locationName.size() <= 120))
+        && (!('locationLat' in data) || (data.locationLat is number))
+        && (!('locationLng' in data) || (data.locationLng is number))
+        && data.createdAt == request.time;
     }
 
     // Unique username-keyed Movixa accounts (no PII, no plaintext passwords, no list scraping)
@@ -488,8 +726,7 @@ service cloud.firestore {
       allow get: if isValidId(pairId);
       allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 500;
       allow create: if isValidId(pairId)
-        && isValidLike(pairId, incoming())
-        && !exists(/databases/$(database)/documents/likes/$(pairId));
+        && isValidLike(pairId, incoming());
       allow update: if false;
       allow delete: if isValidId(pairId);
     }
@@ -530,6 +767,67 @@ service cloud.firestore {
         && incoming().type == existing().type
         && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(notifId);
+    }
+
+    // Pending follow requests for private accounts keyed by requesterId__targetId
+    match /followRequests/{pairId} {
+      allow get: if isValidId(pairId);
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 200;
+      allow create: if isValidId(pairId)
+        && isValidFollowRequest(pairId, incoming())
+        && !exists(/databases/$(database)/documents/followRequests/$(pairId));
+      allow update: if false;
+      allow delete: if isValidId(pairId);
+    }
+
+    // Unique user block edges keyed by blockerId__blockedId
+    match /blocks/{pairId} {
+      allow get: if isValidId(pairId);
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 200;
+      allow create: if isValidId(pairId)
+        && isValidBlock(pairId, incoming())
+        && !exists(/databases/$(database)/documents/blocks/$(pairId));
+      allow update: if false;
+      allow delete: if isValidId(pairId);
+    }
+
+    // Per-thread chat themes including compressed uploaded background image data
+    match /chatThemes/{threadId} {
+      allow get: if isValidId(threadId);
+      allow list: if false;
+      allow create, update: if isValidId(threadId)
+        && isValidChatTheme(threadId, incoming());
+      allow delete: if isValidId(threadId);
+    }
+
+    // Real persisted group chats created from chat details
+    match /groupChats/{groupId} {
+      allow get: if isValidId(groupId);
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 50;
+      allow create: if isValidId(groupId)
+        && isValidGroupChat(groupId, incoming());
+      allow update: if false;
+      allow delete: if isValidId(groupId);
+    }
+
+    // Shared published vertical video Reels with bounded cursor-paginated feed queries
+    match /reels/{reelId} {
+      allow get: if isValidId(reelId);
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 50;
+      allow create: if isValidId(reelId)
+        && isValidReel(reelId, incoming());
+      allow update: if false;
+      allow delete: if isValidId(reelId);
+    }
+
+    // Shared published posts (photo & video) so video posts are visible across Home and Reels
+    match /posts/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 50;
+      allow create: if isValidId(postId)
+        && isValidPost(postId, incoming());
+      allow update: if false;
+      allow delete: if isValidId(postId);
     }
   }
 }

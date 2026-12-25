@@ -93,6 +93,8 @@ export interface Comment {
   timestamp: string;
   likesCount: number;
   isLiked?: boolean;
+  parentCommentId?: string;
+  replyToUsername?: string;
 }
 
 export interface PostPollOption {
@@ -134,6 +136,12 @@ export interface Post {
   verified?: boolean;
   location?: LocationTag;
   images: string[];
+  authorId?: string;
+  isPrivate?: boolean;
+  mediaType?: 'image' | 'video';
+  isReel?: boolean;
+  videoUrl?: string;
+  posterUrl?: string;
   caption: string;
   likesCount: number;
   isLiked: boolean;
@@ -202,6 +210,12 @@ export interface Reel {
   textOverlays?: { text: string; color: string; font: string }[];
   stickers?: string[];
   privacy?: 'public' | 'close_friends' | 'followers';
+  authorId?: string;
+  isPrivate?: boolean;
+  mediaType?: 'image' | 'video';
+  isReel?: boolean;
+  sourcePostId?: string;
+  createdAt?: string;
   taggedUsers?: string[];
   cropTransform?: PostCropTransform;
 }
@@ -225,11 +239,39 @@ export interface ReelDraft {
 }
 
 export type MessageDeliveryStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
+export type DisappearingMode = 'off' | '24h' | '7d' | 'after_read';
 
 export interface UserPresenceState {
   userId: string;
   isOnline: boolean;
   lastActiveAtMs: number;
+}
+
+export interface ChatThemeData {
+  threadId: string;
+  themeId: string;
+  themeImageData?: string | null;
+  updatedBy?: string;
+}
+
+export interface GroupChatItem {
+  id: string;
+  name: string;
+  creatorId: string;
+  memberIds: string[];
+  createdAtMs?: number;
+}
+
+export interface FollowRequestRecord {
+  id: string;
+  requesterId: string;
+  requesterUsername: string;
+  requesterName: string;
+  requesterAvatar: string;
+  requesterVerified: boolean;
+  targetId: string;
+  status: 'pending';
+  createdAtMs?: number;
 }
 
 export interface DirectMessage {
@@ -248,6 +290,7 @@ export interface DirectMessage {
   createdAtMs?: number;
   errorMessage?: string;
   reaction?: string;
+  isSystem?: boolean;
 }
 
 export interface Conversation {
@@ -262,18 +305,42 @@ export interface Conversation {
   lastMessageStatus?: MessageDeliveryStatus;
   lastMessageAtMs?: number;
   unreadCount: number;
+  themeId?: string;
+  nicknameA?: string;
+  nicknameB?: string;
+  mutedByA?: boolean;
+  mutedByB?: boolean;
+  disappearingMode?: DisappearingMode;
+  readReceiptsEnabledA?: boolean;
+  readReceiptsEnabledB?: boolean;
+  restrictCallsA?: boolean;
+  restrictCallsB?: boolean;
+  chatLockedA?: boolean;
+  chatLockedB?: boolean;
   messages: DirectMessage[];
 }
 
+export type AllowedNotificationType =
+  | 'follow'
+  | 'follow_request'
+  | 'story_like'
+  | 'comment'
+  | 'reply'
+  | 'comment_like';
+
 export interface NotificationItem {
   id: string;
-  type: 'like' | 'comment' | 'follow' | 'vibe';
+  type: AllowedNotificationType | 'like' | 'vibe';
+  recipientId?: string;
   user: User;
   content: string;
   commentPreview?: string;
+  commentId?: string;
+  parentCommentId?: string;
   itemId?: string;
-  itemType?: 'post' | 'reel';
+  itemType?: 'post' | 'reel' | 'story';
   timestamp: string;
+  createdAtMs?: number;
   targetMediaUrl?: string;
   read: boolean;
 }

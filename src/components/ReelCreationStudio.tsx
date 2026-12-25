@@ -44,6 +44,10 @@ import {
   queryBrowserPermissionStatus,
 } from '../utils/movixaPermissions';
 import confetti from 'canvas-confetti';
+import {
+  captureVideoPosterDataUrl,
+  persistLocalVideoFile,
+} from '../utils/localVideoStore';
 
 interface ReelCreationStudioProps {
   currentUser: User;
@@ -111,7 +115,7 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
   const [phase, setPhase] = useState<'record' | 'edit' | 'share'>('edit');
 
   // Video Clips & Playback
-  const [clips, setClips] = useState<{ id: string; url: string; poster: string; duration: number }[]>([
+  const [clips, setClips] = useState<{ id: string; url: string; previewUrl?: string; poster: string; duration: number }[]>([
     {
       id: 'clip_1',
       url: defaultVideoClips[0].url,
@@ -363,21 +367,32 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
     setPhase('edit');
   };
 
-  // Gallery Video Upload
+  // Gallery Video Upload (persisted in IndexedDB with captured JPEG poster thumbnail)
   const handleGalleryUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const url = URL.createObjectURL(file);
+    if (!file) return;
+    const livePreview = URL.createObjectURL(file);
+    void Promise.all([
+      persistLocalVideoFile(file),
+      captureVideoPosterDataUrl(file),
+    ]).then(([durableUrl, posterDataUrl]) => {
       const newClip = {
         id: `uploaded_${Date.now()}`,
-        url,
-        poster: 'https://images.unsplash.com/photo-1520045892732-304bc3ac5d8e?auto=format&fit=crop&w=600&q=80',
+        url: durableUrl,
+        previewUrl: livePreview,
+        poster:
+          posterDataUrl ||
+          'https://images.unsplash.com/photo-1520045892732-304bc3ac5d8e?auto=format&fit=crop&w=600&q=80',
         duration: 15,
       };
-      setClips((prev) => [...prev, newClip]);
-      setActiveClipIndex(clips.length);
+      setClips((prev) => {
+        const next = [...prev, newClip];
+        setActiveClipIndex(next.length - 1);
+        return next;
+      });
       setPhase('edit');
-    }
+    });
+    e.target.value = '';
   };
 
   // Add Text Overlay
@@ -482,6 +497,8 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
       textOverlays: textOverlays.map((t) => ({ text: t.text, color: t.color, font: t.font })),
       stickers: stickers.map((s) => s.emoji),
       privacy,
+      mediaType: 'video',
+      isReel: true,
       location: selectedLocation,
       comments: [],
     };
@@ -585,7 +602,7 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
         ) : (
           <video
             ref={videoRef}
-            src={currentClip.url}
+            src={currentClip.previewUrl || currentClip.url}
             poster={currentClip.poster}
             autoPlay
             loop
@@ -829,7 +846,7 @@ export const ReelCreationStudio: React.FC<ReelCreationStudioProps> = ({
           {/* Header Preview & Caption Box */}
           <div className="flex gap-3 bg-zinc-900/90 border border-zinc-800 rounded-2xl p-3">
             <div className="w-20 h-28 rounded-xl overflow-hidden bg-black shrink-0 relative border border-zinc-700">
-              <video src={currentClip.url} poster={currentClip.poster} className="w-full h-full object-cover" />
+              <video src={currentClip.previewUrl || currentClip.url} poster={currentClip.poster} className="w-full h-full object-cover" />
               <span className="absolute bottom-1 left-1 text-[9px] bg-black/70 px-1 rounded text-white font-mono">
                 Cover
               </span>

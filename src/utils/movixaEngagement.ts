@@ -13,7 +13,15 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { Comment, NotificationItem, Post, Reel, TodayVibeStory, User } from '../types';
+import {
+  Comment,
+  FollowRequestRecord,
+  NotificationItem,
+  Post,
+  Reel,
+  TodayVibeStory,
+  User,
+} from '../types';
 import { formatPostTimestamp } from './postTimestamp';
 
 export interface FollowEdge {
@@ -25,7 +33,7 @@ export interface FollowEdge {
 export interface LikeEdge {
   id: string;
   itemId: string;
-  itemType: 'post' | 'reel' | 'story';
+  itemType: 'post' | 'reel' | 'story' | 'comment';
   userId: string;
   ownerId: string;
 }
@@ -42,6 +50,8 @@ export interface StoredComment extends Comment {
   itemType: 'post' | 'reel';
   authorId: string;
   ownerId: string;
+  parentCommentId?: string;
+  replyToUsername?: string;
   createdAtMs: number;
 }
 
@@ -53,8 +63,16 @@ export interface ShareEvent {
   channel: 'dm' | 'copy_link';
 }
 
+export interface BlockEdge {
+  id: string;
+  blockerId: string;
+  blockedId: string;
+}
+
 export interface EngagementSnapshot {
   follows: FollowEdge[];
+  followRequests: FollowRequestRecord[];
+  blocks: BlockEdge[];
   likes: LikeEdge[];
   views: ViewEdge[];
   comments: StoredComment[];
@@ -114,6 +132,57 @@ export function makeLikePairId(itemId: string, userId: string): string {
   return `${safeId(itemId)}__${safeId(userId)}`;
 }
 
+const EXCLUDED_NOTIFICATION_PATTERNS = [
+  'weekly recap',
+  'draft reminder',
+  'finish your draft',
+  'trending audio',
+  'poll result',
+  'poll ended',
+  'you started following you',
+  'suggested for you',
+];
+
+/**
+ * Strict allowlist & self-exclusion filter for Movixa Activity Notifications.
+ * Only permits: Follow, Follow Requests, Story Likes, Comments, Replies, and Comment Likes.
+ */
+export function isAllowedNotification(
+  notif: NotificationItem,
+  currentUserId?: string,
+  currentUsername?: string
+): boolean {
+  if (!notif || !notif.user?.id || !notif.user?.username) return false;
+  const actorId = notif.user.id.trim();
+  const actorUsername = notif.user.username.trim().toLowerCase();
+  if (!actorId || !actorUsername) return false;
+
+  // Never allow self or inverted notifications (e.g. "you started following you")
+  if (currentUserId && actorId === currentUserId) return false;
+  if (currentUsername && actorUsername === currentUsername.trim().toLowerCase()) return false;
+  if (notif.recipientId && notif.recipientId === actorId) return false;
+
+  const textBlob = `${notif.content || ''} ${notif.commentPreview || ''}`.toLowerCase();
+  if (EXCLUDED_NOTIFICATION_PATTERNS.some((p) => textBlob.includes(p))) {
+    return false;
+  }
+
+  if (
+    notif.type === 'follow' ||
+    notif.type === 'follow_request' ||
+    notif.type === 'story_like' ||
+    notif.type === 'comment' ||
+    notif.type === 'reply' ||
+    notif.type === 'comment_like'
+  ) {
+    return true;
+  }
+  if (notif.type === 'like' && notif.itemType === 'story') {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Subscribe to real database-backed social graph, views, likes, comments, shares, and
  * notifications for the active account. All counts in the UI are derived strictly from
@@ -148,6 +217,60 @@ export function subscribeEngagement(
 
   unsubs.push(
     onSnapshot(
+      query(collection(db, 'followRequests'), limit(200)),
+      (snap) => {
+        const followRequests: FollowRequestRecord[] = [];
+        snap.forEach((d) => {
+          const data = d.data();
+          if (typeof data.requesterId === 'string' && typeof data.targetId === 'string') {
+            followRequests.push({
+              id: d.id,
+              requesterId: data.requesterId,
+              requesterUsername:
+                typeof data.requesterUsername === 'string' ? data.requesterUsername : 'user',
+              requesterName:
+                typeof data.requesterName === 'string' ? data.requesterName : 'User',
+              requesterAvatar: safeUrl(data.requesterAvatar) || DEFAULT_AVATAR,
+              requesterVerified: Boolean(data.requesterVerified),
+              targetId: data.targetId,
+              status: 'pending',
+              createdAtMs: toTimestampMs(data.createdAt),
+            });
+          }
+        });
+        onChange({ followRequests });
+      },
+      (err) => {
+        console.warn('followRequests listener skipped:', err instanceof Error ? err.message : String(err));
+      }
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'blocks'), limit(200)),
+      (snap) => {
+        const blocks: BlockEdge[] = [];
+        snap.forEach((d) => {
+          const data = d.data();
+          if (typeof data.blockerId === 'string' && typeof data.blockedId === 'string') {
+            blocks.push({
+              id: d.id,
+              blockerId: data.blockerId,
+              blockedId: data.blockedId,
+            });
+          }
+        });
+        onChange({ blocks });
+      },
+      (err) => {
+        console.warn('blocks listener skipped:', err instanceof Error ? err.message : String(err));
+      }
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
       query(collection(db, 'likes'), limit(500)),
       (snap) => {
         const likes: LikeEdge[] = [];
@@ -157,7 +280,12 @@ export function subscribeEngagement(
             likes.push({
               id: d.id,
               itemId: data.itemId,
-              itemType: data.itemType === 'reel' || data.itemType === 'story' ? data.itemType : 'post',
+              itemType:
+                data.itemType === 'reel' ||
+                data.itemType === 'story' ||
+                data.itemType === 'comment'
+                  ? data.itemType
+                  : 'post',
               userId: data.userId,
               ownerId: typeof data.ownerId === 'string' ? data.ownerId : '',
             });
@@ -213,6 +341,14 @@ export function subscribeEngagement(
               timestamp: formatRelativeTime(data.createdAt),
               likesCount: 0,
               isLiked: false,
+              parentCommentId:
+                typeof data.parentCommentId === 'string' && data.parentCommentId.trim()
+                  ? data.parentCommentId
+                  : undefined,
+              replyToUsername:
+                typeof data.replyToUsername === 'string' && data.replyToUsername.trim()
+                  ? data.replyToUsername
+                  : undefined,
               createdAtMs: toTimestampMs(data.createdAt),
             });
           }
@@ -255,30 +391,55 @@ export function subscribeEngagement(
         limit(100)
       ),
       (snap) => {
-        const list: Array<NotificationItem & { createdAtMs: number }> = [];
+        const list: NotificationItem[] = [];
+        const cleanCurrentId = safeId(currentUserId);
         snap.forEach((d) => {
           const data = d.data();
-          const type =
-            data.type === 'comment' || data.type === 'follow' ? data.type : 'like';
+          const rawType = String(data.type || '');
+          const rawItemType =
+            data.itemType === 'reel' || data.itemType === 'post' || data.itemType === 'story'
+              ? data.itemType
+              : undefined;
+
+          // Normalize legacy story likes; strictly ignore unsupported types
+          let type: NotificationItem['type'] | null = null;
+          if (rawType === 'follow') type = 'follow';
+          else if (rawType === 'follow_request') type = 'follow_request';
+          else if (rawType === 'story_like' || (rawType === 'like' && rawItemType === 'story')) {
+            type = 'story_like';
+          } else if (rawType === 'comment') type = 'comment';
+          else if (rawType === 'reply') type = 'reply';
+          else if (rawType === 'comment_like') type = 'comment_like';
+
+          if (!type) return;
+
           const actorId = typeof data.actorId === 'string' ? data.actorId : '';
           const actorUsername =
-            typeof data.actorUsername === 'string' ? data.actorUsername : 'user';
+            typeof data.actorUsername === 'string' ? data.actorUsername : '';
+          if (!actorId || !actorUsername || actorId === cleanCurrentId) return;
+
           const actorName = typeof data.actorName === 'string' ? data.actorName : actorUsername;
           const actorAvatar = safeUrl(data.actorAvatar) || DEFAULT_AVATAR;
           const commentPreview =
             typeof data.commentPreview === 'string' ? data.commentPreview : undefined;
           const content =
-            type === 'follow'
+            type === 'follow_request'
+              ? 'requested to follow you.'
+              : type === 'follow'
               ? 'started following you.'
-              : type === 'comment'
-              ? `commented: "${commentPreview || ''}"`
-              : data.itemType === 'reel'
-              ? 'liked your reel.'
-              : 'liked your post.';
+              : type === 'story_like'
+              ? 'liked your story.'
+              : type === 'comment_like'
+              ? `liked your comment: ${commentPreview || ''}`.trim()
+              : type === 'reply'
+              ? `replied to your comment: ${commentPreview || ''}`.trim()
+              : `commented: ${commentPreview || ''}`.trim();
 
-          list.push({
+          const createdAtMs = toTimestampMs(data.createdAt);
+          const item: NotificationItem = {
             id: d.id,
             type,
+            recipientId: typeof data.recipientId === 'string' ? data.recipientId : cleanCurrentId,
             user: {
               id: actorId,
               username: actorUsername,
@@ -292,19 +453,23 @@ export function subscribeEngagement(
             },
             content,
             commentPreview,
+            commentId: typeof data.commentId === 'string' ? data.commentId : undefined,
+            parentCommentId:
+              typeof data.parentCommentId === 'string' ? data.parentCommentId : undefined,
             itemId: typeof data.itemId === 'string' ? data.itemId : undefined,
-            itemType:
-              data.itemType === 'reel' || data.itemType === 'post' ? data.itemType : undefined,
+            itemType: type === 'story_like' ? 'story' : rawItemType,
             timestamp: formatRelativeTime(data.createdAt),
+            createdAtMs,
             targetMediaUrl: safeUrl(data.targetMediaUrl),
             read: Boolean(data.read),
-            createdAtMs: toTimestampMs(data.createdAt),
-          });
+          };
+
+          if (isAllowedNotification(item, cleanCurrentId)) {
+            list.push(item);
+          }
         });
-        list.sort((a, b) => b.createdAtMs - a.createdAtMs);
-        onChange({
-          notifications: list.map(({ createdAtMs: _ignored, ...rest }) => rest),
-        });
+        list.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        onChange({ notifications: list });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
     )
@@ -368,6 +533,216 @@ export async function toggleFollowRelation(
 }
 
 /**
+ * Atomic single-tap follow / request / cancel / unfollow respecting private accounts.
+ * - If already following -> unfollows atomically.
+ * - If target is private & not following -> toggles pending follow request + notification.
+ * - Otherwise -> follows directly and creates follow notification.
+ */
+export async function toggleFollowOrRequest(
+  follower: User,
+  targetUser: Pick<User, 'id' | 'isPrivate'>
+): Promise<'following' | 'unfollowed' | 'requested' | 'cancelled'> {
+  const followerId = safeId(follower.id);
+  const targetId = safeId(targetUser.id);
+  if (!followerId || !targetId || followerId === targetId) {
+    return 'unfollowed';
+  }
+
+  const pairId = makeFollowPairId(followerId, targetId);
+  const followRef = doc(db, 'follows', pairId);
+  const reqRef = doc(db, 'followRequests', pairId);
+  const followNotifRef = doc(db, 'notifications', `follow__${pairId}`);
+  const reqNotifRef = doc(db, 'notifications', `follow_req__${pairId}`);
+  const avatar = safeUrl(follower.avatar) || DEFAULT_AVATAR;
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const existingFollow = await tx.get(followRef);
+      if (existingFollow.exists()) {
+        tx.delete(followRef);
+        tx.delete(followNotifRef);
+        return 'unfollowed';
+      }
+
+      if (targetUser.isPrivate) {
+        const existingReq = await tx.get(reqRef);
+        if (existingReq.exists()) {
+          tx.delete(reqRef);
+          tx.delete(reqNotifRef);
+          return 'cancelled';
+        }
+        tx.set(reqRef, {
+          requesterId: followerId,
+          requesterUsername: follower.username.slice(0, 40),
+          requesterName: (follower.name || follower.username).slice(0, 60),
+          requesterAvatar: avatar,
+          requesterVerified: Boolean(follower.verified),
+          targetId,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        });
+        tx.set(reqNotifRef, {
+          recipientId: targetId,
+          actorId: followerId,
+          actorUsername: follower.username.slice(0, 40),
+          actorName: (follower.name || follower.username).slice(0, 60),
+          actorAvatar: avatar,
+          actorVerified: Boolean(follower.verified),
+          type: 'follow_request',
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+        return 'requested';
+      }
+
+      tx.set(followRef, {
+        followerId,
+        followingId: targetId,
+        createdAt: serverTimestamp(),
+      });
+      tx.delete(reqRef);
+      tx.delete(reqNotifRef);
+      tx.set(followNotifRef, {
+        recipientId: targetId,
+        actorId: followerId,
+        actorUsername: follower.username.slice(0, 40),
+        actorName: (follower.name || follower.username).slice(0, 60),
+        actorAvatar: avatar,
+        actorVerified: Boolean(follower.verified),
+        type: 'follow',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+      return 'following';
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `follows/${pairId}`);
+  }
+}
+
+/**
+ * Atomic idempotent accept of a pending follow request on FIRST tap.
+ * Deletes request + request notification, creates real follow edge + follow notification.
+ */
+export async function acceptFollowRequest(
+  requester: Pick<User, 'id' | 'username' | 'name' | 'avatar' | 'verified'>,
+  targetUserId: string
+): Promise<void> {
+  const requesterId = safeId(requester.id);
+  const targetId = safeId(targetUserId);
+  if (!requesterId || !targetId || requesterId === targetId) return;
+
+  const pairId = makeFollowPairId(requesterId, targetId);
+  const followRef = doc(db, 'follows', pairId);
+  const reqRef = doc(db, 'followRequests', pairId);
+  const reqNotifRef = doc(db, 'notifications', `follow_req__${pairId}`);
+  const followNotifRef = doc(db, 'notifications', `follow__${pairId}`);
+  const avatar = safeUrl(requester.avatar) || DEFAULT_AVATAR;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const existingFollow = await tx.get(followRef);
+      tx.delete(reqRef);
+      tx.delete(reqNotifRef);
+      if (!existingFollow.exists()) {
+        tx.set(followRef, {
+          followerId: requesterId,
+          followingId: targetId,
+          createdAt: serverTimestamp(),
+        });
+      }
+      tx.set(followNotifRef, {
+        recipientId: targetId,
+        actorId: requesterId,
+        actorUsername: (requester.username || 'user').slice(0, 40),
+        actorName: (requester.name || requester.username || 'User').slice(0, 60),
+        actorAvatar: avatar,
+        actorVerified: Boolean(requester.verified),
+        type: 'follow',
+        read: true,
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `followRequests/${pairId}`);
+  }
+}
+
+/**
+ * Atomic decline/delete of a pending follow request.
+ */
+export async function declineFollowRequest(
+  requesterIdRaw: string,
+  targetUserIdRaw: string
+): Promise<void> {
+  const requesterId = safeId(requesterIdRaw);
+  const targetId = safeId(targetUserIdRaw);
+  if (!requesterId || !targetId) return;
+  const pairId = makeFollowPairId(requesterId, targetId);
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'followRequests', pairId));
+  batch.delete(doc(db, 'notifications', `follow_req__${pairId}`));
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `followRequests/${pairId}`);
+  }
+}
+
+/**
+ * Removes a follower edge atomically.
+ */
+export async function removeFollowerRelation(
+  ownerIdRaw: string,
+  followerIdRaw: string
+): Promise<void> {
+  const ownerId = safeId(ownerIdRaw);
+  const followerId = safeId(followerIdRaw);
+  if (!ownerId || !followerId) return;
+  const pairId = makeFollowPairId(followerId, ownerId);
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'follows', pairId));
+  batch.delete(doc(db, 'notifications', `follow__${pairId}`));
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `follows/${pairId}`);
+  }
+}
+
+/**
+ * Atomic toggle block relationship between two users.
+ */
+export async function toggleBlockUser(
+  blockerIdRaw: string,
+  blockedIdRaw: string
+): Promise<boolean> {
+  const blockerId = safeId(blockerIdRaw);
+  const blockedId = safeId(blockedIdRaw);
+  if (!blockerId || !blockedId || blockerId === blockedId) return false;
+  const pairId = `${blockerId}__${blockedId}`;
+  const blockRef = doc(db, 'blocks', pairId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const existing = await tx.get(blockRef);
+      if (existing.exists()) {
+        tx.delete(blockRef);
+        return false;
+      }
+      tx.set(blockRef, {
+        blockerId,
+        blockedId,
+        createdAt: serverTimestamp(),
+      });
+      return true;
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `blocks/${pairId}`);
+  }
+}
+
+/**
  * Write-once unique view registration keyed by (itemId, viewerAccountId).
  * Repeat watches, loops, replays, or refreshes by the same account are strict no-ops.
  */
@@ -407,9 +782,12 @@ export async function recordUniqueView(
   }
 }
 
+const inFlightLikePairIds = new Set<string>();
+
 /**
  * Atomic toggle like keyed by (itemId, userId).
- * Re-tapping removes the like and removes its corresponding notification.
+ * Re-tapping removes the like and removes its corresponding notification (for stories only).
+ * Concurrent duplicate calls for the same pairId are ignored so double-taps never collide.
  */
 export async function toggleLikeRelation(
   actor: User,
@@ -418,8 +796,16 @@ export async function toggleLikeRelation(
 ): Promise<{ isLiked: boolean }> {
   const userId = safeId(actor.id);
   const itemId = safeId(item.id);
-  const ownerId = safeId(item.userId);
+  const ownerRaw =
+    item.userId || (item as Partial<Post & Reel>).authorId || userId;
+  const ownerId = safeId(ownerRaw);
   const pairId = makeLikePairId(itemId, userId);
+
+  if (inFlightLikePairIds.has(pairId)) {
+    return { isLiked: true };
+  }
+  inFlightLikePairIds.add(pairId);
+
   const likeRef = doc(db, 'likes', pairId);
   const notifRef = doc(db, 'notifications', `like__${pairId}`);
   const mediaUrl =
@@ -434,7 +820,8 @@ export async function toggleLikeRelation(
       const existingLike = await tx.get(likeRef);
       if (existingLike.exists()) {
         tx.delete(likeRef);
-        if (ownerId && ownerId !== userId) {
+        // Only story likes create like__${pairId} notifications
+        if (itemType === 'story' && ownerId && ownerId !== userId) {
           tx.delete(notifRef);
         }
         return { isLiked: false };
@@ -448,7 +835,8 @@ export async function toggleLikeRelation(
         createdAt: serverTimestamp(),
       });
 
-      if (ownerId && ownerId !== userId) {
+      // Only story likes emit activity notifications under Movixa's strict notification allowlist
+      if (itemType === 'story' && ownerId && ownerId !== userId) {
         const notifPayload: Record<string, unknown> = {
           recipientId: ownerId,
           actorId: userId,
@@ -456,9 +844,9 @@ export async function toggleLikeRelation(
           actorName: (actor.name || actor.username).slice(0, 60),
           actorAvatar: safeUrl(actor.avatar) || DEFAULT_AVATAR,
           actorVerified: Boolean(actor.verified),
-          type: 'like',
+          type: 'story_like',
           itemId,
-          itemType,
+          itemType: 'story',
           read: false,
           createdAt: serverTimestamp(),
         };
@@ -472,34 +860,121 @@ export async function toggleLikeRelation(
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `likes/${pairId}`);
+  } finally {
+    inFlightLikePairIds.delete(pairId);
   }
 }
 
 /**
- * Persists a non-empty real comment and creates a comment notification for the item owner.
+ * Atomic toggle like on an individual comment.
+ * Creates/removes a 'comment_like' notification for the comment author with exact commentId & preview.
+ */
+export async function toggleCommentLikeRelation(
+  actor: User,
+  comment: { id: string; itemId: string; authorId?: string; text: string },
+  itemType: 'post' | 'reel',
+  targetMediaUrl?: string
+): Promise<{ isLiked: boolean }> {
+  const userId = safeId(actor.id);
+  const commentId = safeId(comment.id);
+  const ownerId = safeId(comment.authorId || '');
+  const pairId = makeLikePairId(commentId, userId);
+
+  if (inFlightLikePairIds.has(pairId)) {
+    return { isLiked: true };
+  }
+  inFlightLikePairIds.add(pairId);
+
+  const likeRef = doc(db, 'likes', pairId);
+  const notifRef = doc(db, 'notifications', `comment_like__${pairId}`);
+  const mediaUrl = safeUrl(targetMediaUrl);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const existingLike = await tx.get(likeRef);
+      if (existingLike.exists()) {
+        tx.delete(likeRef);
+        if (ownerId && ownerId !== userId) {
+          tx.delete(notifRef);
+        }
+        return { isLiked: false };
+      }
+
+      tx.set(likeRef, {
+        itemId: commentId,
+        itemType: 'comment',
+        userId,
+        ownerId: ownerId || userId,
+        createdAt: serverTimestamp(),
+      });
+
+      if (ownerId && ownerId !== userId) {
+        const notifPayload: Record<string, unknown> = {
+          recipientId: ownerId,
+          actorId: userId,
+          actorUsername: actor.username.slice(0, 40),
+          actorName: (actor.name || actor.username).slice(0, 60),
+          actorAvatar: safeUrl(actor.avatar) || DEFAULT_AVATAR,
+          actorVerified: Boolean(actor.verified),
+          type: 'comment_like',
+          itemId: safeId(comment.itemId),
+          itemType,
+          commentId,
+          commentPreview: (comment.text || '').slice(0, 200),
+          read: false,
+          createdAt: serverTimestamp(),
+        };
+        if (mediaUrl) {
+          notifPayload.targetMediaUrl = mediaUrl;
+        }
+        tx.set(notifRef, notifPayload);
+      }
+
+      return { isLiked: true };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `likes/${pairId}`);
+  } finally {
+    inFlightLikePairIds.delete(pairId);
+  }
+}
+
+export interface CommentReplyTarget {
+  commentId: string;
+  parentCommentId?: string;
+  authorId?: string;
+  authorUsername: string;
+}
+
+/**
+ * Persists a non-empty real comment or reply and creates exact comment / reply notifications
+ * pointing to the post/reel and commentId.
  */
 export async function createRealComment(
   author: User,
   item: Post | Reel,
   itemType: 'post' | 'reel',
-  rawText: string
-): Promise<void> {
+  rawText: string,
+  replyTarget?: CommentReplyTarget
+): Promise<string | undefined> {
   const text = rawText.trim().slice(0, 500);
-  if (!text) return;
+  if (!text) return undefined;
 
   const authorId = safeId(author.id);
   const itemId = safeId(item.id);
   const ownerId = safeId(item.userId);
   const commentId = `c_${Date.now()}_${authorId.slice(0, 12)}`;
   const commentRef = doc(db, 'comments', commentId);
-  const notifRef = doc(db, 'notifications', `comment__${commentId}`);
   const mediaUrl =
     itemType === 'reel'
       ? safeUrl((item as Reel).posterUrl)
       : safeUrl((item as Post).images[0]);
 
-  const batch = writeBatch(db);
-  batch.set(commentRef, {
+  const effectiveParentId = replyTarget
+    ? safeId(replyTarget.parentCommentId || replyTarget.commentId)
+    : undefined;
+
+  const commentPayload: Record<string, unknown> = {
     itemId,
     itemType,
     authorId,
@@ -509,9 +984,46 @@ export async function createRealComment(
     text,
     ownerId: ownerId || authorId,
     createdAt: serverTimestamp(),
-  });
+  };
+  if (effectiveParentId) {
+    commentPayload.parentCommentId = effectiveParentId;
+  }
+  if (replyTarget?.authorUsername) {
+    commentPayload.replyToUsername = replyTarget.authorUsername.slice(0, 40);
+  }
 
-  if (ownerId && ownerId !== authorId) {
+  const batch = writeBatch(db);
+  batch.set(commentRef, commentPayload);
+
+  const replyRecipientId = replyTarget?.authorId ? safeId(replyTarget.authorId) : '';
+  const sentReplyNotifToOwner = Boolean(
+    replyTarget && replyRecipientId && replyRecipientId === ownerId
+  );
+
+  if (replyTarget && replyRecipientId && replyRecipientId !== authorId) {
+    const replyNotifPayload: Record<string, unknown> = {
+      recipientId: replyRecipientId,
+      actorId: authorId,
+      actorUsername: author.username.slice(0, 40),
+      actorName: (author.name || author.username).slice(0, 60),
+      actorAvatar: safeUrl(author.avatar) || DEFAULT_AVATAR,
+      actorVerified: Boolean(author.verified),
+      type: 'reply',
+      itemId,
+      itemType,
+      commentId,
+      parentCommentId: effectiveParentId,
+      commentPreview: text.slice(0, 200),
+      read: false,
+      createdAt: serverTimestamp(),
+    };
+    if (mediaUrl) {
+      replyNotifPayload.targetMediaUrl = mediaUrl;
+    }
+    batch.set(doc(db, 'notifications', `reply__${commentId}`), replyNotifPayload);
+  }
+
+  if (ownerId && ownerId !== authorId && !sentReplyNotifToOwner) {
     const notifPayload: Record<string, unknown> = {
       recipientId: ownerId,
       actorId: authorId,
@@ -522,31 +1034,37 @@ export async function createRealComment(
       type: 'comment',
       itemId,
       itemType,
+      commentId,
       commentPreview: text.slice(0, 200),
       read: false,
       createdAt: serverTimestamp(),
     };
+    if (effectiveParentId) {
+      notifPayload.parentCommentId = effectiveParentId;
+    }
     if (mediaUrl) {
       notifPayload.targetMediaUrl = mediaUrl;
     }
-    batch.set(notifRef, notifPayload);
+    batch.set(doc(db, 'notifications', `comment__${commentId}`), notifPayload);
   }
 
   try {
     await batch.commit();
+    return commentId;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `comments/${commentId}`);
   }
 }
 
 /**
- * Deletes a persisted comment and removes its corresponding notification atomically.
+ * Deletes a persisted comment and removes its corresponding comment/reply notifications atomically.
  */
 export async function deleteRealComment(commentId: string): Promise<void> {
   const cleanId = safeId(commentId);
   const batch = writeBatch(db);
   batch.delete(doc(db, 'comments', cleanId));
   batch.delete(doc(db, 'notifications', `comment__${cleanId}`));
+  batch.delete(doc(db, 'notifications', `reply__${cleanId}`));
   try {
     await batch.commit();
   } catch (err) {

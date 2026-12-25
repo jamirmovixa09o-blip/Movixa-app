@@ -14,8 +14,11 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  ChatThemeData,
   Conversation,
   DirectMessage,
+  DisappearingMode,
+  GroupChatItem,
   MessageDeliveryStatus,
   User,
   UserPresenceState,
@@ -300,6 +303,14 @@ function parseConversationDoc(
       ? rawStatus
       : 'sent';
 
+  const rawDisappearing = data.disappearingMode;
+  const disappearingMode: DisappearingMode =
+    rawDisappearing === '24h' ||
+    rawDisappearing === '7d' ||
+    rawDisappearing === 'after_read'
+      ? rawDisappearing
+      : 'off';
+
   return {
     id: docId,
     participant,
@@ -312,6 +323,20 @@ function parseConversationDoc(
     lastMessageStatus,
     lastMessageAtMs: lastMs,
     unreadCount: Math.max(0, unreadCount),
+    themeId: typeof data.themeId === 'string' ? data.themeId : 'default',
+    nicknameA: typeof data.nicknameA === 'string' ? data.nicknameA : undefined,
+    nicknameB: typeof data.nicknameB === 'string' ? data.nicknameB : undefined,
+    mutedByA: Boolean(data.mutedByA),
+    mutedByB: Boolean(data.mutedByB),
+    disappearingMode,
+    readReceiptsEnabledA:
+      typeof data.readReceiptsEnabledA === 'boolean' ? data.readReceiptsEnabledA : true,
+    readReceiptsEnabledB:
+      typeof data.readReceiptsEnabledB === 'boolean' ? data.readReceiptsEnabledB : true,
+    restrictCallsA: Boolean(data.restrictCallsA),
+    restrictCallsB: Boolean(data.restrictCallsB),
+    chatLockedA: Boolean(data.chatLockedA),
+    chatLockedB: Boolean(data.chatLockedB),
     messages: [],
   };
 }
@@ -427,6 +452,7 @@ export function subscribeThreadMessages(
           createdAt: createdMs > 0 ? new Date(createdMs).toISOString() : undefined,
           createdAtMs: createdMs,
           reaction: typeof data.reaction === 'string' ? data.reaction : undefined,
+          isSystem: Boolean(data.isSystem),
         });
       });
 
@@ -508,8 +534,7 @@ export async function sendRealtimeMessage(params: {
       const unreadByA = senderIsA ? 0 : prevUnreadA + 1;
       const unreadByB = senderIsA ? prevUnreadB + 1 : 0;
 
-      tx.set(msgRef, msgPayload);
-      tx.set(convRef, {
+      const nextConvPayload: Record<string, unknown> = {
         threadId,
         participantAId: aId,
         participantBId: bId,
@@ -529,7 +554,30 @@ export async function sendRealtimeMessage(params: {
         unreadByA,
         unreadByB,
         updatedAt: serverTimestamp(),
+      };
+      // Preserve existing chat details metadata across new messages
+      const preserveKeys = [
+        'themeId',
+        'nicknameA',
+        'nicknameB',
+        'mutedByA',
+        'mutedByB',
+        'disappearingMode',
+        'readReceiptsEnabledA',
+        'readReceiptsEnabledB',
+        'restrictCallsA',
+        'restrictCallsB',
+        'chatLockedA',
+        'chatLockedB',
+      ];
+      preserveKeys.forEach((k) => {
+        if (prevData && prevData[k] !== undefined) {
+          nextConvPayload[k] = prevData[k];
+        }
       });
+
+      tx.set(msgRef, msgPayload);
+      tx.set(convRef, nextConvPayload);
     });
 
     return { ok: true, threadId, messageId };
@@ -578,8 +626,25 @@ export async function markThreadMessagesRead(
   messages: DirectMessage[]
 ): Promise<void> {
   const me = safeId(currentUserId);
+  const myFlags = getMyChatFlags(conv, me);
+  // Respect Chat Controls -> Read receipts toggle
+  if (!myFlags.readReceiptsEnabled) {
+    if (conv.unreadCount > 0 && conv.participantAId && conv.participantBId) {
+      const iAmA = conv.participantAId === me;
+      try {
+        await updateDoc(doc(db, 'conversations', conv.id), {
+          [iAmA ? 'unreadByA' : 'unreadByB']: 0,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Ignore non-fatal unread reset error
+      }
+    }
+    return;
+  }
+
   const unreadIncoming = messages.filter(
-    (m) => m.senderId !== me && (m.status !== 'read' || !m.seenAt)
+    (m) => !m.isSystem && m.senderId !== me && (m.status !== 'read' || !m.seenAt)
   );
   const needConvReset =
     conv.unreadCount > 0 ||
@@ -632,4 +697,396 @@ export async function reactToRealtimeMessage(
   } catch (err) {
     console.warn('Message reaction failed:', err instanceof Error ? err.message : String(err));
   }
+}
+
+export interface ChatThemePreset {
+  id: string;
+  label: string;
+  bgClass: string;
+  previewGradient: string;
+  bubbleGradient: string;
+}
+
+export const PRESET_CHAT_THEMES: ChatThemePreset[] = [
+  {
+    id: 'default',
+    label: 'Movixa Dark',
+    bgClass: 'bg-zinc-950',
+    previewGradient: 'linear-gradient(135deg, #09090b 0%, #18181b 100%)',
+    bubbleGradient: 'from-pink-600 to-purple-600',
+  },
+  {
+    id: 'ocean',
+    label: 'Oceanic',
+    bgClass: 'bg-gradient-to-b from-slate-950 via-sky-950 to-cyan-950',
+    previewGradient: 'linear-gradient(135deg, #0284c7 0%, #06b6d4 100%)',
+    bubbleGradient: 'from-sky-500 to-cyan-600',
+  },
+  {
+    id: 'sunset',
+    label: 'Sunset',
+    bgClass: 'bg-gradient-to-b from-[#1f0a12] via-[#2b1019] to-[#1a0f0a]',
+    previewGradient: 'linear-gradient(135deg, #f97316 0%, #ec4899 100%)',
+    bubbleGradient: 'from-orange-500 to-pink-600',
+  },
+  {
+    id: 'forest',
+    label: 'Emerald',
+    bgClass: 'bg-gradient-to-b from-[#04140e] via-[#071e16] to-zinc-950',
+    previewGradient: 'linear-gradient(135deg, #10b981 0%, #047857 100%)',
+    bubbleGradient: 'from-emerald-500 to-teal-600',
+  },
+  {
+    id: 'rose',
+    label: 'Velvet Rose',
+    bgClass: 'bg-gradient-to-b from-[#1f0918] via-[#250c1f] to-zinc-950',
+    previewGradient: 'linear-gradient(135deg, #f43f5e 0%, #a855f7 100%)',
+    bubbleGradient: 'from-rose-500 to-fuchsia-600',
+  },
+  {
+    id: 'midnight',
+    label: 'Midnight',
+    bgClass: 'bg-gradient-to-b from-[#07081a] via-[#0f1030] to-black',
+    previewGradient: 'linear-gradient(135deg, #6366f1 0%, #3b82f6 100%)',
+    bubbleGradient: 'from-indigo-500 to-blue-600',
+  },
+];
+
+export function getThemePreset(themeId?: string): ChatThemePreset {
+  return PRESET_CHAT_THEMES.find((t) => t.id === themeId) || PRESET_CHAT_THEMES[0];
+}
+
+export function getMyChatFlags(conv: Conversation | undefined, currentUserId: string) {
+  const me = safeId(currentUserId);
+  const iAmA = conv?.participantAId ? conv.participantAId === me : true;
+  return {
+    iAmA,
+    isMuted: Boolean(iAmA ? conv?.mutedByA : conv?.mutedByB),
+    readReceiptsEnabled: iAmA
+      ? conv?.readReceiptsEnabledA !== false
+      : conv?.readReceiptsEnabledB !== false,
+    restrictCalls: Boolean(iAmA ? conv?.restrictCallsA : conv?.restrictCallsB),
+    chatLocked: Boolean(iAmA ? conv?.chatLockedA : conv?.chatLockedB),
+    peerNickname: (iAmA ? conv?.nicknameB : conv?.nicknameA) || '',
+    myNickname: (iAmA ? conv?.nicknameA : conv?.nicknameB) || '',
+  };
+}
+
+export function getConversationDisplayName(conv: Conversation, currentUserId: string): string {
+  const flags = getMyChatFlags(conv, currentUserId);
+  return flags.peerNickname.trim() || conv.participant.name || conv.participant.username;
+}
+
+export function isDisappearingMessageExpired(
+  msg: DirectMessage,
+  mode: DisappearingMode | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!mode || mode === 'off' || msg.isSystem) return false;
+  const createdMs = msg.createdAtMs || 0;
+  if (mode === '24h' && createdMs > 0) {
+    return nowMs - createdMs >= 24 * 60 * 60 * 1000;
+  }
+  if (mode === '7d' && createdMs > 0) {
+    return nowMs - createdMs >= 7 * 24 * 60 * 60 * 1000;
+  }
+  if (mode === 'after_read') {
+    return Boolean(msg.seenAt) && nowMs - (Date.parse(msg.seenAt || '') || nowMs) >= 60_000;
+  }
+  return false;
+}
+
+/**
+ * Compresses a device-selected photo into a compact JPEG data URL (< 160 KB)
+ * suitable for storing inside Firestore chatThemes/{threadId}.
+ */
+export async function compressThemeImageFile(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read the selected image.'));
+      el.src = objectUrl;
+    });
+
+    const attempts = [
+      { maxDim: 720, quality: 0.65 },
+      { maxDim: 560, quality: 0.55 },
+      { maxDim: 420, quality: 0.45 },
+    ];
+
+    for (const attempt of attempts) {
+      const scale = Math.min(1, attempt.maxDim / Math.max(img.width, img.height));
+      const width = Math.max(1, Math.round(img.width * scale));
+      const height = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Image processing is not supported on this device.');
+      ctx.drawImage(img, 0, 0, width, height);
+      const dataUrl = canvas.toDataURL('image/jpeg', attempt.quality);
+      if (dataUrl.length <= 185_000) {
+        return dataUrl;
+      }
+    }
+
+    throw new Error('Image is too large even after compression. Please pick a smaller photo.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export function subscribeChatTheme(
+  threadId: string,
+  onUpdate: (theme: ChatThemeData | null) => void
+): () => void {
+  if (!threadId) return () => {};
+  return onSnapshot(
+    doc(db, 'chatThemes', threadId),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      const data = snap.data();
+      onUpdate({
+        threadId: snap.id,
+        themeId: typeof data.themeId === 'string' ? data.themeId : 'default',
+        themeImageData: typeof data.themeImageData === 'string' ? data.themeImageData : null,
+        updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+      });
+    },
+    (err) => {
+      console.warn('Chat theme listener skipped:', err instanceof Error ? err.message : String(err));
+    }
+  );
+}
+
+/**
+ * Updates conversation details fields (nickname, mute, disappearing messages, read receipts,
+ * call restrictions, lock) atomically in Firestore and posts a real system message when requested.
+ */
+export async function updateConversationSettings(params: {
+  sender: User;
+  recipient: User;
+  patch: Partial<{
+    themeId: string;
+    nicknameA: string;
+    nicknameB: string;
+    mutedByA: boolean;
+    mutedByB: boolean;
+    disappearingMode: DisappearingMode;
+    readReceiptsEnabledA: boolean;
+    readReceiptsEnabledB: boolean;
+    restrictCallsA: boolean;
+    restrictCallsB: boolean;
+    chatLockedA: boolean;
+    chatLockedB: boolean;
+  }>;
+  systemMessageText?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const { sender, recipient, patch, systemMessageText } = params;
+  const { threadId, partA, partB, aId, bId } = getSortedParticipants(sender, recipient);
+  const senderId = safeId(sender.id);
+  const recipientId = safeId(recipient.id);
+
+  const convRef = doc(db, 'conversations', threadId);
+  const sysMsgId = systemMessageText
+    ? `sys_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+    : null;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const existing = await tx.get(convRef);
+      const prevData = existing.exists() ? existing.data() : null;
+
+      const basePayload: Record<string, unknown> = {
+        threadId,
+        participantAId: aId,
+        participantBId: bId,
+        participantAUsername: (partA.username || 'user').slice(0, 40),
+        participantAName: (partA.name || partA.username || 'User').slice(0, 60),
+        participantAAvatar: safeUrl(partA.avatar),
+        participantAVerified: Boolean(partA.verified),
+        participantBUsername: (partB.username || 'user').slice(0, 40),
+        participantBName: (partB.name || partB.username || 'User').slice(0, 60),
+        participantBAvatar: safeUrl(partB.avatar),
+        participantBVerified: Boolean(partB.verified),
+        lastMessage:
+          systemMessageText?.slice(0, 500) ||
+          (typeof prevData?.lastMessage === 'string' ? prevData.lastMessage : ''),
+        lastSenderId:
+          systemMessageText ? senderId : (prevData?.lastSenderId as string) || senderId,
+        lastMessageId: sysMsgId || (prevData?.lastMessageId as string) || `init_${Date.now()}`,
+        lastMessageStatus:
+          (prevData?.lastMessageStatus as string) || 'sent',
+        lastMessageAt: prevData?.lastMessageAt || serverTimestamp(),
+        unreadByA: Number(prevData?.unreadByA) || 0,
+        unreadByB: Number(prevData?.unreadByB) || 0,
+        updatedAt: serverTimestamp(),
+      };
+
+      const preserveKeys = [
+        'themeId',
+        'nicknameA',
+        'nicknameB',
+        'mutedByA',
+        'mutedByB',
+        'disappearingMode',
+        'readReceiptsEnabledA',
+        'readReceiptsEnabledB',
+        'restrictCallsA',
+        'restrictCallsB',
+        'chatLockedA',
+        'chatLockedB',
+      ];
+      preserveKeys.forEach((k) => {
+        if (prevData && prevData[k] !== undefined) {
+          basePayload[k] = prevData[k];
+        }
+      });
+
+      Object.entries(patch).forEach(([key, val]) => {
+        if (val !== undefined) {
+          basePayload[key] = val;
+        }
+      });
+
+      if (sysMsgId && systemMessageText) {
+        basePayload.lastMessageAt = serverTimestamp();
+        tx.set(doc(db, 'conversations', threadId, 'messages', sysMsgId), {
+          id: sysMsgId,
+          conversationId: threadId,
+          senderId,
+          recipientId,
+          text: systemMessageText.slice(0, 2000),
+          status: 'sent',
+          isSystem: true,
+          seenAt: null,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(convRef, basePayload);
+    });
+    return { ok: true };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Unable to save chat setting.';
+    console.error('updateConversationSettings failed:', error);
+    return { ok: false, error };
+  }
+}
+
+/**
+ * Persists a preset or custom uploaded photo chat theme to Firestore
+ * and posts a real system message inside the thread.
+ */
+export async function saveChatThemeAndPostUpdate(params: {
+  sender: User;
+  recipient: User;
+  themeId: string;
+  themeLabel: string;
+  themeImageData?: string | null;
+}): Promise<{ ok: boolean; error?: string }> {
+  const { sender, recipient, themeId, themeLabel, themeImageData } = params;
+  const { threadId } = getSortedParticipants(sender, recipient);
+  const actorId = safeId(sender.id);
+
+  try {
+    await setDoc(doc(db, 'chatThemes', threadId), {
+      threadId,
+      themeId: themeId.slice(0, 40),
+      themeImageData: themeImageData ?? null,
+      updatedBy: actorId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Unable to save chat theme.';
+    return { ok: false, error };
+  }
+
+  return updateConversationSettings({
+    sender,
+    recipient,
+    patch: { themeId: themeId.slice(0, 40) },
+    systemMessageText: `${sender.name || sender.username} changed the chat theme to ${themeLabel}.`,
+  });
+}
+
+/**
+ * Persists a real group chat document in Firestore.
+ */
+export async function createRealGroupChat(params: {
+  creator: User;
+  name: string;
+  memberIds: string[];
+}): Promise<{ ok: boolean; group?: GroupChatItem; error?: string }> {
+  const cleanName = params.name.trim().slice(0, 60);
+  if (!cleanName) return { ok: false, error: 'Please enter a group name.' };
+  const creatorId = safeId(params.creator.id);
+  const uniqueMembers = Array.from(new Set([creatorId, ...params.memberIds.map(safeId)])).slice(
+    0,
+    50
+  );
+  if (uniqueMembers.length < 2) {
+    return { ok: false, error: 'Select at least one other Movixa account.' };
+  }
+
+  const groupId = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  try {
+    await setDoc(doc(db, 'groupChats', groupId), {
+      id: groupId,
+      name: cleanName,
+      creatorId,
+      memberIds: uniqueMembers,
+      createdAt: serverTimestamp(),
+    });
+    return {
+      ok: true,
+      group: {
+        id: groupId,
+        name: cleanName,
+        creatorId,
+        memberIds: uniqueMembers,
+        createdAtMs: Date.now(),
+      },
+    };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Unable to create group chat.';
+    return { ok: false, error };
+  }
+}
+
+export function subscribeUserGroupChats(
+  userId: string,
+  onUpdate: (groups: GroupChatItem[]) => void
+): () => void {
+  const me = safeId(userId);
+  if (!me) return () => {};
+  return onSnapshot(
+    query(collection(db, 'groupChats'), limit(50)),
+    (snap) => {
+      const list: GroupChatItem[] = [];
+      snap.forEach((d) => {
+        const data = d.data();
+        const members = Array.isArray(data.memberIds) ? data.memberIds : [];
+        if (members.includes(me)) {
+          list.push({
+            id: d.id,
+            name: String(data.name || 'Group Chat'),
+            creatorId: String(data.creatorId || ''),
+            memberIds: members.map(String),
+            createdAtMs: toMs(data.createdAt),
+          });
+        }
+      });
+      list.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn('groupChats listener skipped:', err instanceof Error ? err.message : String(err));
+    }
+  );
 }

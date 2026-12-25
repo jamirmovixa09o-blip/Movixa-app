@@ -4,6 +4,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -115,7 +116,7 @@ function toAppUser(usernameKey: string, data: Record<string, unknown>): User {
         ? data.todayVibeStatus
         : 'Just joined Movixa!',
     statusEmoji: typeof data.statusEmoji === 'string' ? data.statusEmoji : '✨',
-    isPrivate: false,
+    isPrivate: Boolean(data.isPrivate),
   };
 }
 
@@ -439,6 +440,7 @@ export async function upsertPublicProfile(user: User): Promise<void> {
     verified: Boolean(clean.verified),
     todayVibeStatus: (clean.todayVibeStatus || '').slice(0, 120),
     statusEmoji: (clean.statusEmoji || '').slice(0, 16),
+    isPrivate: Boolean(clean.isPrivate),
     updatedAt: serverTimestamp(),
   };
 
@@ -448,6 +450,34 @@ export async function upsertPublicProfile(user: User): Promise<void> {
   } catch (error) {
     console.warn('Public profile sync skipped:', error instanceof Error ? error.message : String(error));
   }
+}
+
+/**
+ * Live listener for publicProfiles directory so isPrivate flags, display names,
+ * avatars, and follower/following lookups stay synchronized in real time.
+ */
+export function subscribePublicProfiles(
+  onUpdate: (users: User[]) => void
+): () => void {
+  return onSnapshot(
+    query(collection(db, PUBLIC_PROFILES_COLLECTION), limit(100)),
+    (snap) => {
+      const list: User[] = [];
+      snap.forEach((docSnap) => {
+        const mapped = toAppUser(docSnap.id, docSnap.data() as Record<string, unknown>);
+        const clean = sanitizePublicProfileUser(mapped);
+        if (clean) {
+          list.push(clean);
+          rememberKnownLocalAccount(clean);
+        }
+      });
+      publicProfilesCache = { fetchedAt: Date.now(), users: list };
+      onUpdate(list);
+    },
+    (error) => {
+      console.warn('Public profiles listener skipped:', error instanceof Error ? error.message : String(error));
+    }
+  );
 }
 
 function compactSearchText(value: string): string {

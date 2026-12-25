@@ -24,19 +24,38 @@ import {
   Star,
   Users,
   AlertCircle,
+  BellOff,
+  Lock,
 } from 'lucide-react';
-import { Conversation, DirectMessage, User, UserNote, UserPresenceState } from '../types';
+import {
+  ChatThemeData,
+  Conversation,
+  DirectMessage,
+  GroupChatItem,
+  User,
+  UserNote,
+  UserPresenceState,
+} from '../types';
 import {
   deduplicateConversations,
+  getCanonicalThreadId,
   isFakeAccountId,
   isFakeUsername,
 } from '../utils/movixaMessages';
-import { resolvePresenceDisplay } from '../utils/movixaRealtimeChat';
+import {
+  getConversationDisplayName,
+  getMyChatFlags,
+  getThemePreset,
+  isDisappearingMessageExpired,
+  resolvePresenceDisplay,
+  subscribeChatTheme,
+} from '../utils/movixaRealtimeChat';
 import { useBackHandler } from '../utils/backNavigation';
 import { audioFocusManager } from '../utils/audioFocusManager';
 import { formatStoryTimestamp } from '../utils/postTimestamp';
 import { getNoteTimeRemainingLabel, isNoteExpired } from '../utils/movixaNotes';
 import { NoteCreatorModal } from './NoteCreatorModal';
+import { ChatDetailsModal } from './ChatDetailsModal';
 import confetti from 'canvas-confetti';
 
 const NOTE_VIEWER_AUDIO_ID = 'dm_note_viewer_audio';
@@ -45,6 +64,10 @@ interface DirectMessagesProps {
   currentUser: User;
   conversations: Conversation[];
   users: User[];
+  followingIds: Set<string>;
+  followerIds: Set<string>;
+  blockedIds?: Set<string>;
+  groupChats?: GroupChatItem[];
   activeConvId?: string;
   currentNote?: UserNote | null;
   presenceByUserId?: Record<string, UserPresenceState>;
@@ -52,6 +75,10 @@ interface DirectMessagesProps {
   onDismissSendError?: () => void;
   onOpenConversation?: (conv: Conversation) => void;
   onCloseConversation?: () => void;
+  onOpenOrStartChatWithUser?: (user: User) => void;
+  onOpenUserProfile?: (user: User) => void;
+  onToggleFollow?: (userId: string) => void;
+  onToggleBlock?: (userId: string) => Promise<void>;
   onSendMessage: (conversationId: string, text: string, mediaUrl?: string) => void;
   onRetryMessage?: (conversationId: string, message: DirectMessage) => void;
   onReactMessage: (conversationId: string, messageId: string, emoji: string) => void;
@@ -64,6 +91,10 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
   currentUser,
   conversations,
   users,
+  followingIds,
+  followerIds,
+  blockedIds = new Set<string>(),
+  groupChats = [],
   activeConvId,
   currentNote,
   presenceByUserId = {},
@@ -71,6 +102,10 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
   onDismissSendError,
   onOpenConversation,
   onCloseConversation,
+  onOpenOrStartChatWithUser,
+  onOpenUserProfile,
+  onToggleFollow,
+  onToggleBlock,
   onSendMessage,
   onRetryMessage,
   onReactMessage,
@@ -79,6 +114,9 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
   onDeleteNote,
 }) => {
   const [selectedConvId, setSelectedConvId] = useState<string>(activeConvId || '');
+  const [showChatDetails, setShowChatDetails] = useState(false);
+  const [activeChatTheme, setActiveChatTheme] = useState<ChatThemeData | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [inputText, setInputText] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [showNoteEditor, setShowNoteEditor] = useState(false);
@@ -196,6 +234,16 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
     [users, currentUser.id]
   );
 
+  // Strict mutual-follow DM gating: non-mutual threads never appear in inbox
+  const mutualConversations = useMemo(
+    () =>
+      cleanConversations.filter((c) => {
+        const pid = c.participant.id;
+        return followingIds.has(pid) && followerIds.has(pid) && !blockedIds.has(pid);
+      }),
+    [cleanConversations, followingIds, followerIds, blockedIds]
+  );
+
   const activeConversation = cleanConversations.find((c) => c.id === selectedConvId);
 
   // Sync activeConvId prop when jumping from a user profile
@@ -205,12 +253,27 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
     }
   }, [activeConvId]);
 
+  // Subscribe to real-time custom/preset chat theme for the active thread
+  useEffect(() => {
+    if (!selectedConvId) {
+      setActiveChatTheme(null);
+      return;
+    }
+    const unsub = subscribeChatTheme(selectedConvId, (theme) => {
+      setActiveChatTheme(theme);
+    });
+    return () => {
+      unsub();
+    };
+  }, [selectedConvId]);
+
   // Notify parent when opening/closing a conversation for live subcollection sync & read receipts
   useEffect(() => {
     if (selectedConvId && activeConversation) {
       onOpenConversation?.(activeConversation);
     } else if (!selectedConvId) {
       onCloseConversation?.();
+      setShowChatDetails(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedConvId, activeConversation?.id]);
@@ -222,16 +285,45 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
     }
   }, [activeConversation?.id, activeConversation?.messages?.length]);
 
-  const filteredConversations = cleanConversations.filter((c) => {
-    if (!searchQuery.trim()) return true;
+  const trimmedSearch = searchQuery.trim().toLowerCase();
+
+  const filteredConversations = mutualConversations.filter((c) => {
+    if (!trimmedSearch) return true;
+    const displayName = getConversationDisplayName(c, currentUser.id).toLowerCase();
     return (
-      c.participant.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.participant.username.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.lastMessage.toLowerCase().includes(searchQuery.toLowerCase())
+      displayName.includes(trimmedSearch) ||
+      c.participant.name.toLowerCase().includes(trimmedSearch) ||
+      c.participant.username.toLowerCase().includes(trimmedSearch) ||
+      c.lastMessage.toLowerCase().includes(trimmedSearch)
     );
   });
 
-  // Back navigation stack: close call -> close note modal -> exit chat back to inbox list
+  // Live search across followed users so users can jump straight into messaging them
+  const existingThreadParticipantIds = useMemo(
+    () => new Set(filteredConversations.map((c) => c.participant.id)),
+    [filteredConversations]
+  );
+
+  const matchingFollowedUsers = useMemo(() => {
+    if (!trimmedSearch) return [];
+    return realNoteUsers.filter((u) => {
+      if (!followingIds.has(u.id)) return false;
+      if (blockedIds.has(u.id)) return false;
+      if (existingThreadParticipantIds.has(u.id)) return false;
+      return (
+        u.username.toLowerCase().includes(trimmedSearch) ||
+        u.name.toLowerCase().includes(trimmedSearch)
+      );
+    });
+  }, [trimmedSearch, realNoteUsers, followingIds, blockedIds, existingThreadParticipantIds]);
+
+  const filteredGroups = useMemo(() => {
+    if (!trimmedSearch) return groupChats;
+    return groupChats.filter((g) => g.name.toLowerCase().includes(trimmedSearch));
+  }, [groupChats, trimmedSearch]);
+
+  // Back navigation stack: close details -> close call -> close note modal -> exit chat back to inbox list
+  useBackHandler(showChatDetails, () => setShowChatDetails(false), 34);
   useBackHandler(callType !== null, () => {
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -249,7 +341,10 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputText.trim() || !selectedConvId) return;
+    if (!inputText.trim() || !selectedConvId || !activeConversation) return;
+    const pid = activeConversation.participant.id;
+    const isMutual = followingIds.has(pid) && followerIds.has(pid);
+    if (!isMutual || blockedIds.has(pid)) return;
     onSendMessage(selectedConvId, inputText.trim());
     setInputText('');
   };
@@ -623,96 +718,183 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
           </div>
         </div>
 
-        {/* CONVERSATION LIST (Real deduplicated threads only) */}
+        {/* CONVERSATION LIST (Mutual-follow threads + followed search + persisted groups) */}
         <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-zinc-950 no-scrollbar">
-          {filteredConversations.length === 0 ? (
+          {filteredGroups.length > 0 && (
+            <div className="divide-y divide-zinc-950 border-b border-zinc-900">
+              {filteredGroups.map((grp) => (
+                <div
+                  key={grp.id}
+                  className="flex items-center gap-3 p-3.5 bg-zinc-950/60"
+                >
+                  <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-blue-600 to-purple-600 flex items-center justify-center shrink-0">
+                    <Users size={20} className="text-white" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-semibold text-sm text-white truncate">{grp.name}</p>
+                    <p className="text-xs text-zinc-400 truncate">
+                      Group chat • {grp.memberIds.length} members
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {filteredConversations.length === 0 &&
+          matchingFollowedUsers.length === 0 &&
+          filteredGroups.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-14 px-6 text-center space-y-2">
               <div className="w-12 h-12 rounded-full border border-zinc-800 bg-zinc-900/60 flex items-center justify-center text-zinc-400">
                 <Send size={20} className="-rotate-12" />
               </div>
               <p className="text-sm font-semibold text-white">No messages yet</p>
-              <p className="text-xs text-zinc-500 max-w-[230px] leading-relaxed">
-                {searchQuery.trim()
-                  ? 'No conversations match your search.'
-                  : 'Real conversations with other Movixa accounts will appear here.'}
+              <p className="text-xs text-zinc-500 max-w-[250px] leading-relaxed">
+                {trimmedSearch
+                  ? 'No mutual chats or followed users match your search.'
+                  : 'Follow each other with Movixa accounts to unlock direct messages here.'}
               </p>
             </div>
           ) : (
-            filteredConversations.map((conv) => {
-              const isSelected = conv.id === selectedConvId;
-              const convPresence = resolvePresenceDisplay(
-                presenceByUserId[conv.participant.id],
-                nowTick
-              );
-              const lastIsFromMe = conv.lastSenderId === currentUser.id;
-              const lastSeen = conv.lastMessageStatus === 'read';
-              return (
-                <div
-                  key={conv.id}
-                  onClick={() => setSelectedConvId(conv.id)}
-                  className={`flex items-center gap-3 p-3.5 cursor-pointer transition-colors ${
-                    isSelected ? 'bg-zinc-900/90' : 'hover:bg-zinc-900/50'
-                  }`}
-                >
-                  <div className="relative shrink-0">
-                    <img
-                      src={conv.participant.avatar}
-                      alt={conv.participant.name}
-                      className="w-12 h-12 rounded-full object-cover"
-                    />
-                    {convPresence.showGreenDot && (
-                      <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-black rounded-full" />
-                    )}
-                  </div>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sm text-white truncate">
-                        {conv.participant.name}
-                      </span>
-                      <span className="text-[11px] text-zinc-500 shrink-0">
-                        {conv.lastMessageTimestamp}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 mt-0.5">
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                        {lastIsFromMe && conv.lastMessage && (
-                          <span
-                            className={`inline-flex items-center justify-center rounded-full shrink-0 ${
-                              lastSeen
-                                ? 'text-emerald-400'
-                                : 'bg-zinc-300/75 text-[#111111] px-0.5'
-                            }`}
-                            title={lastSeen ? 'Seen' : 'Sent'}
-                          >
-                            <CheckCheck size={12} strokeWidth={2.5} />
-                          </span>
-                        )}
-                        <p
-                          className={`text-xs truncate ${
-                            conv.unreadCount > 0 ? 'text-white font-semibold' : 'text-zinc-400'
-                          }`}
-                        >
-                          {conv.lastMessage || convPresence.statusText}
-                        </p>
-                      </div>
-                      {conv.unreadCount > 0 && (
-                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-pink-500 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
-                          {conv.unreadCount}
-                        </span>
+            <>
+              {filteredConversations.map((conv) => {
+                const isSelected = conv.id === selectedConvId;
+                const convPresence = resolvePresenceDisplay(
+                  presenceByUserId[conv.participant.id],
+                  nowTick
+                );
+                const convFlags = getMyChatFlags(conv, currentUser.id);
+                const displayName = getConversationDisplayName(conv, currentUser.id);
+                const lastIsFromMe = conv.lastSenderId === currentUser.id;
+                const lastSeen = conv.lastMessageStatus === 'read';
+                return (
+                  <div
+                    key={conv.id}
+                    onClick={() => setSelectedConvId(conv.id)}
+                    className={`flex items-center gap-3 p-3.5 cursor-pointer transition-colors ${
+                      isSelected ? 'bg-zinc-900/90' : 'hover:bg-zinc-900/50'
+                    }`}
+                  >
+                    <div className="relative shrink-0">
+                      <img
+                        src={conv.participant.avatar}
+                        alt={displayName}
+                        className="w-12 h-12 rounded-full object-cover"
+                      />
+                      {convPresence.showGreenDot && (
+                        <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-black rounded-full" />
                       )}
                     </div>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-semibold text-sm text-white truncate">
+                            {displayName}
+                          </span>
+                          {convFlags.isMuted && (
+                            <BellOff size={12} className="text-zinc-500 shrink-0" />
+                          )}
+                          {convFlags.chatLocked && (
+                            <Lock size={12} className="text-emerald-400 shrink-0" />
+                          )}
+                        </div>
+                        <span className="text-[11px] text-zinc-500 shrink-0">
+                          {conv.lastMessageTimestamp}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 mt-0.5">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          {lastIsFromMe && conv.lastMessage && (
+                            <span
+                              className={`inline-flex items-center justify-center rounded-full shrink-0 ${
+                                lastSeen
+                                  ? 'text-emerald-400'
+                                  : 'bg-zinc-300/75 text-[#111111] px-0.5'
+                              }`}
+                              title={lastSeen ? 'Seen' : 'Sent'}
+                            >
+                              <CheckCheck size={12} strokeWidth={2.5} />
+                            </span>
+                          )}
+                          <p
+                            className={`text-xs truncate ${
+                              conv.unreadCount > 0 ? 'text-white font-semibold' : 'text-zinc-400'
+                            }`}
+                          >
+                            {conv.lastMessage || convPresence.statusText}
+                          </p>
+                        </div>
+                        {conv.unreadCount > 0 && !convFlags.isMuted && (
+                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-pink-500 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                            {conv.unreadCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
+                );
+              })}
+
+              {matchingFollowedUsers.length > 0 && (
+                <div className="pt-2">
+                  <p className="px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    People you follow
+                  </p>
+                  {matchingFollowedUsers.map((u) => {
+                    const isMutual = followerIds.has(u.id);
+                    const p = resolvePresenceDisplay(presenceByUserId[u.id], nowTick);
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => {
+                          if (onOpenOrStartChatWithUser) {
+                            onOpenOrStartChatWithUser(u);
+                          } else {
+                            setSelectedConvId(getCanonicalThreadId(currentUser.id, u.id));
+                          }
+                        }}
+                        className="w-full flex items-center justify-between gap-3 p-3.5 hover:bg-zinc-900/50 transition-colors text-left"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="relative shrink-0">
+                            <img
+                              src={u.avatar}
+                              alt={u.name}
+                              className="w-11 h-11 rounded-full object-cover"
+                            />
+                            {p.showGreenDot && (
+                              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 border-2 border-black rounded-full" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-white truncate">{u.name}</p>
+                            <p className="text-xs text-zinc-400 truncate">@{u.username}</p>
+                          </div>
+                        </div>
+                        <span
+                          className={`text-[10px] font-semibold px-2.5 py-1 rounded-full shrink-0 ${
+                            isMutual
+                              ? 'bg-pink-500/15 text-pink-300 border border-pink-500/30'
+                              : 'bg-zinc-900 text-zinc-400 border border-zinc-800'
+                          }`}
+                        >
+                          {isMutual ? 'Message' : 'Pending follow back'}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-              );
-            })
+              )}
+            </>
           )}
         </div>
       </div>
 
       {/* ACTIVE CHAT VIEW (Full-screen edge-to-edge) */}
       <div
-        className={`w-full h-full min-h-0 flex-1 flex-col bg-zinc-950 ${
+        className={`w-full h-full min-h-0 flex-1 flex-col bg-zinc-950 relative overflow-hidden ${
           !selectedConvId ? 'hidden' : 'flex'
         }`}
       >
@@ -722,10 +904,40 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
               presenceByUserId[activeConversation.participant.id],
               nowTick
             );
+            const activeFlags = getMyChatFlags(activeConversation, currentUser.id);
+            const displayName = getConversationDisplayName(activeConversation, currentUser.id);
+            const pid = activeConversation.participant.id;
+            const iFollow = followingIds.has(pid);
+            const followsMe = followerIds.has(pid);
+            const isMutual = iFollow && followsMe;
+            const isBlockedByMe = blockedIds.has(pid);
+            const themePreset = getThemePreset(activeChatTheme?.themeId || activeConversation.themeId);
+            const customBgUrl =
+              (activeChatTheme?.themeId === 'custom' || activeConversation.themeId === 'custom') &&
+              activeChatTheme?.themeImageData
+                ? activeChatTheme.themeImageData
+                : null;
+            const visibleMessages = activeConversation.messages.filter(
+              (m) => !isDisappearingMessageExpired(m, activeConversation.disappearingMode, nowTick)
+            );
             return (
           <>
+            {/* Custom Uploaded Photo Background OR Preset Theme Background */}
+            {customBgUrl ? (
+              <div className="pointer-events-none absolute inset-0 z-0">
+                <img
+                  src={customBgUrl}
+                  alt="Chat wallpaper"
+                  className="w-full h-full object-cover"
+                />
+                <div className="absolute inset-0 bg-black/55" />
+              </div>
+            ) : (
+              <div className={`pointer-events-none absolute inset-0 z-0 ${themePreset.bgClass}`} />
+            )}
+
             {/* CHAT HEADER */}
-            <div className="px-3.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-zinc-800 flex items-center justify-between bg-black/90 backdrop-blur-md shrink-0">
+            <div className="relative z-10 px-3.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-zinc-800/80 flex items-center justify-between bg-black/75 backdrop-blur-md shrink-0">
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
@@ -736,60 +948,73 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
                   <ChevronLeft size={22} />
                 </button>
 
-                <div className="relative shrink-0">
-                  <img
-                    src={activeConversation.participant.avatar}
-                    alt={activeConversation.participant.name}
-                    className="w-10 h-10 rounded-full object-cover"
-                  />
-                  {activePresence.showGreenDot && (
-                    <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 border-2 border-black rounded-full" />
-                  )}
-                </div>
-
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="font-semibold text-sm text-white truncate">
-                      {activeConversation.participant.name}
-                    </span>
-                    {activeConversation.participant.verified && (
-                      <span className="w-3 h-3 bg-blue-500 text-white rounded-full flex items-center justify-center text-[8px] font-bold shrink-0">
-                        ✓
-                      </span>
+                <button
+                  type="button"
+                  onClick={() => setShowChatDetails(true)}
+                  className="flex items-center gap-3 min-w-0 text-left"
+                >
+                  <div className="relative shrink-0">
+                    <img
+                      src={activeConversation.participant.avatar}
+                      alt={displayName}
+                      className="w-10 h-10 rounded-full object-cover"
+                    />
+                    {activePresence.showGreenDot && (
+                      <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 border-2 border-black rounded-full" />
                     )}
                   </div>
-                  <span
-                    className={`text-[11px] block truncate ${
-                      activePresence.isOnline
-                        ? 'text-emerald-400 font-medium'
-                        : 'text-zinc-400'
-                    }`}
-                  >
-                    {activePresence.statusText}
-                  </span>
-                </div>
+
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-semibold text-sm text-white truncate">
+                        {displayName}
+                      </span>
+                      {activeConversation.participant.verified && (
+                        <span className="w-3 h-3 bg-blue-500 text-white rounded-full flex items-center justify-center text-[8px] font-bold shrink-0">
+                          ✓
+                        </span>
+                      )}
+                      {activeFlags.isMuted && <BellOff size={12} className="text-zinc-400 shrink-0" />}
+                    </div>
+                    <span
+                      className={`text-[11px] block truncate ${
+                        activePresence.isOnline
+                          ? 'text-emerald-400 font-medium'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      {activePresence.statusText}
+                    </span>
+                  </div>
+                </button>
               </div>
 
-              {/* ACTION ICONS: CALL & VIDEO CALL */}
+              {/* ACTION ICONS: CALL, VIDEO CALL & CHAT DETAILS */}
               <div className="flex items-center gap-2 text-zinc-300 shrink-0">
                 <button
+                  type="button"
+                  disabled={activeFlags.restrictCalls || isBlockedByMe || !isMutual}
                   onClick={() => startCall('voice')}
-                  className="hover:text-pink-400 p-2 rounded-full hover:bg-zinc-900 transition-all active:scale-90"
+                  className="hover:text-pink-400 p-2 rounded-full hover:bg-zinc-900 transition-all active:scale-90 disabled:opacity-40"
                   title="Voice Call"
                 >
                   <Phone size={20} />
                 </button>
                 <button
+                  type="button"
+                  disabled={activeFlags.restrictCalls || isBlockedByMe || !isMutual}
                   onClick={() => startCall('video')}
-                  className="hover:text-pink-400 p-2 rounded-full hover:bg-zinc-900 transition-all active:scale-90"
+                  className="hover:text-pink-400 p-2 rounded-full hover:bg-zinc-900 transition-all active:scale-90 disabled:opacity-40"
                   title="Video Call"
                 >
                   <Video size={21} />
                 </button>
                 <button
-                  onClick={() => setShowNoteEditor(false)}
+                  type="button"
+                  onClick={() => setShowChatDetails(true)}
                   className="hover:text-white p-2 rounded-full hover:bg-zinc-900 transition-colors"
-                  title={`Chat with ${activeConversation.participant.name}`}
+                  title="Chat details"
+                  aria-label="Chat details"
                 >
                   <Info size={19} />
                 </button>
@@ -797,48 +1022,68 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
             </div>
 
             {/* MESSAGES THREAD */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            <div className="relative z-10 flex-1 overflow-y-auto p-4 space-y-4">
               {/* Profile summary in chat */}
-              <div className="flex flex-col items-center justify-center py-6 text-center border-b border-zinc-900 mb-4">
-                <div className="relative mb-2">
+              <div className="flex flex-col items-center justify-center py-6 text-center border-b border-white/10 mb-4">
+                <button
+                  type="button"
+                  onClick={() => setShowChatDetails(true)}
+                  className="relative mb-2"
+                >
                   <img
                     src={activeConversation.participant.avatar}
-                    alt={activeConversation.participant.name}
+                    alt={displayName}
                     className="w-20 h-20 rounded-full object-cover border-2 border-pink-500/50"
                   />
                   {activePresence.showGreenDot && (
                     <span className="absolute bottom-1 right-1 w-4 h-4 bg-emerald-500 border-2 border-black rounded-full" />
                   )}
-                </div>
-                <h3 className="font-bold text-white text-base">
-                  {activeConversation.participant.name}
-                </h3>
-                <p className="text-xs text-zinc-400">
+                </button>
+                <h3 className="font-bold text-white text-base">{displayName}</h3>
+                <p className="text-xs text-zinc-300">
                   @{activeConversation.participant.username}
                 </p>
                 <p
                   className={`text-[11px] mt-1 ${
-                    activePresence.isOnline ? 'text-emerald-400 font-medium' : 'text-zinc-500'
+                    activePresence.isOnline ? 'text-emerald-400 font-medium' : 'text-zinc-400'
                   }`}
                 >
                   {activePresence.statusText}
                 </p>
-                {activeConversation.participant.bio && (
-                  <p className="text-xs text-zinc-500 mt-1 max-w-xs">
-                    {activeConversation.participant.bio}
-                  </p>
-                )}
+                {activeConversation.disappearingMode &&
+                  activeConversation.disappearingMode !== 'off' && (
+                    <span className="mt-2 inline-flex items-center gap-1 text-[10px] text-sky-300 bg-sky-500/15 border border-sky-500/30 px-2.5 py-0.5 rounded-full">
+                      Disappearing messages: {activeConversation.disappearingMode}
+                    </span>
+                  )}
               </div>
 
               {/* Messages List */}
-              {activeConversation.messages.map((msg) => {
+              {visibleMessages.map((msg) => {
+                if (msg.isSystem) {
+                  return (
+                    <div
+                      key={msg.id}
+                      className="flex justify-center my-2"
+                    >
+                      <span className="text-[11px] text-zinc-200 bg-black/55 border border-white/10 px-3 py-1 rounded-full text-center max-w-[85%]">
+                        {msg.text}
+                      </span>
+                    </div>
+                  );
+                }
+
                 const isMe = msg.senderId === currentUser.id;
                 const isSeen = Boolean(msg.seenAt) || msg.status === 'read';
                 const isFailed = msg.status === 'failed';
+                const isHighlighted = highlightedMsgId === msg.id;
                 return (
                   <div
                     key={msg.id}
-                    className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
+                    id={`dm-msg-${msg.id}`}
+                    className={`flex flex-col ${isMe ? 'items-end' : 'items-start'} ${
+                      isHighlighted ? 'ring-2 ring-pink-400 rounded-2xl p-1 -m-1' : ''
+                    }`}
                   >
                     <div className="relative group max-w-[78%] md:max-w-[60%]">
                       {msg.mediaUrl ? (
@@ -852,8 +1097,8 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
                             <div
                               className={`px-3 py-2 text-xs flex items-end justify-between gap-2 ${
                                 isMe
-                                  ? 'bg-gradient-to-r from-pink-600 to-purple-600 text-white'
-                                  : 'bg-zinc-900 text-white'
+                                  ? `bg-gradient-to-r ${themePreset.bubbleGradient} text-white`
+                                  : 'bg-zinc-900/90 text-white'
                               }`}
                             >
                               <p className="break-words">{msg.text}</p>
@@ -876,8 +1121,8 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
                             isMe
                               ? isFailed
                                 ? 'bg-rose-950/90 border border-rose-500/60 text-white rounded-br-xs'
-                                : 'bg-gradient-to-r from-pink-600 to-purple-600 text-white rounded-br-xs'
-                              : 'bg-zinc-900 text-zinc-100 rounded-bl-xs border border-zinc-800'
+                                : `bg-gradient-to-r ${themePreset.bubbleGradient} text-white rounded-br-xs`
+                              : 'bg-zinc-900/90 text-zinc-100 rounded-bl-xs border border-white/10'
                           }`}
                         >
                           <p className="break-words">{msg.text}</p>
@@ -894,15 +1139,14 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
                         </div>
                       )}
 
-                      {/* Emoji reaction badge */}
                       {msg.reaction && (
                         <span className="absolute -bottom-2 -right-1 bg-zinc-900 border border-zinc-700 text-xs px-1.5 py-0.5 rounded-full shadow">
                           {msg.reaction}
                         </span>
                       )}
 
-                      {/* Hover action to like message */}
                       <button
+                        type="button"
                         onClick={() =>
                           onReactMessage(
                             activeConversation.id,
@@ -929,7 +1173,7 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
                         <span>Failed to send • Tap to retry</span>
                       </button>
                     ) : (
-                      <span className="text-[10px] text-zinc-500 mt-1 px-1 flex items-center gap-1">
+                      <span className="text-[10px] text-zinc-400 mt-1 px-1 flex items-center gap-1">
                         <span>{msg.timestamp}</span>
                         {isMe && isSeen && (
                           <span className="text-emerald-400 font-medium">Seen</span>
@@ -950,7 +1194,7 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
 
             {/* Inline delivery error banner (never silent failure) */}
             {sendError && (
-              <div className="px-3 py-2 bg-rose-950/90 border-t border-rose-500/40 flex items-center justify-between gap-2 text-xs text-rose-200">
+              <div className="relative z-10 px-3 py-2 bg-rose-950/90 border-t border-rose-500/40 flex items-center justify-between gap-2 text-xs text-rose-200">
                 <div className="flex items-center gap-2 min-w-0">
                   <AlertCircle size={14} className="text-rose-400 shrink-0" />
                   <span className="truncate">{sendError}</span>
@@ -968,55 +1212,122 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
               </div>
             )}
 
-            {/* MESSAGE INPUT BAR */}
-            <form onSubmit={handleSend} className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-zinc-800 bg-black">
-              <div className="flex items-center gap-2 bg-zinc-900 border border-zinc-700/80 rounded-full px-3 py-1.5">
+            {/* MESSAGE INPUT BAR — gated by mutual follow & block status */}
+            {isBlockedByMe ? (
+              <div className="relative z-10 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-zinc-800 bg-black/90 text-center space-y-2">
+                <p className="text-xs text-zinc-300">
+                  You blocked @{activeConversation.participant.username}.
+                </p>
                 <button
                   type="button"
-                  onClick={sendQuickPhoto}
-                  className="text-zinc-400 hover:text-white p-1"
-                  title="Attach Photo"
+                  onClick={() => onToggleBlock?.(pid)}
+                  className="px-4 py-1.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-white"
                 >
-                  <ImageIcon size={20} />
+                  Unblock
                 </button>
-
-                <input
-                  type="text"
-                  value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
-                  placeholder="Message..."
-                  className="flex-1 bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none"
-                />
-
-                {inputText.trim() ? (
+              </div>
+            ) : !isMutual ? (
+              <div className="relative z-10 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-zinc-800 bg-black/90 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0 text-xs text-zinc-300">
+                  <Lock size={15} className="text-pink-400 shrink-0" />
+                  <span className="truncate">
+                    {iFollow
+                      ? `Waiting for @${activeConversation.participant.username} to follow back.`
+                      : followsMe
+                      ? `Follow back @${activeConversation.participant.username} to unlock chat.`
+                      : 'Mutual follow required to send messages.'}
+                  </span>
+                </div>
+                {!iFollow && onToggleFollow && (
                   <button
-                    type="submit"
-                    className="text-pink-500 hover:text-pink-400 font-semibold text-xs px-2 py-1"
+                    type="button"
+                    onClick={() => onToggleFollow(pid)}
+                    className="px-3.5 py-1.5 rounded-full bg-gradient-to-r from-pink-500 to-purple-600 text-xs font-semibold text-white shrink-0"
                   >
-                    Send
+                    {followsMe ? 'Follow Back' : 'Follow'}
                   </button>
-                ) : (
-                  <div className="flex items-center gap-2 text-zinc-400">
-                    <button
-                      type="button"
-                      onClick={() => onSendMessage(activeConversation.id, '🎤 [Voice message 0:14]')}
-                      className="hover:text-white p-1"
-                      title="Send voice note"
-                    >
-                      <Mic size={19} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={sendHeartReact}
-                      className="hover:text-red-500 p-1"
-                      title="Send heart"
-                    >
-                      <Heart size={20} />
-                    </button>
-                  </div>
                 )}
               </div>
-            </form>
+            ) : (
+              <form
+                onSubmit={handleSend}
+                className="relative z-10 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-zinc-800/80 bg-black/80 backdrop-blur-md"
+              >
+                <div className="flex items-center gap-2 bg-zinc-900/90 border border-zinc-700/80 rounded-full px-3 py-1.5">
+                  <button
+                    type="button"
+                    onClick={sendQuickPhoto}
+                    className="text-zinc-400 hover:text-white p-1"
+                    title="Attach Photo"
+                  >
+                    <ImageIcon size={20} />
+                  </button>
+
+                  <input
+                    type="text"
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    placeholder="Message..."
+                    className="flex-1 bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none"
+                  />
+
+                  {inputText.trim() ? (
+                    <button
+                      type="submit"
+                      className="text-pink-500 hover:text-pink-400 font-semibold text-xs px-2 py-1"
+                    >
+                      Send
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2 text-zinc-400">
+                      <button
+                        type="button"
+                        onClick={() => onSendMessage(activeConversation.id, '🎤 [Voice message 0:14]')}
+                        className="hover:text-white p-1"
+                        title="Send voice note"
+                      >
+                        <Mic size={19} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={sendHeartReact}
+                        className="hover:text-red-500 p-1"
+                        title="Send heart"
+                      >
+                        <Heart size={20} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </form>
+            )}
+
+            {showChatDetails && (
+              <ChatDetailsModal
+                currentUser={currentUser}
+                conversation={activeConversation}
+                chatTheme={activeChatTheme}
+                allUsers={users}
+                isBlockedByMe={isBlockedByMe}
+                onClose={() => setShowChatDetails(false)}
+                onOpenProfile={(targetUser) => {
+                  setShowChatDetails(false);
+                  onOpenUserProfile?.(targetUser);
+                }}
+                onToggleBlock={async (targetUserId) => {
+                  await onToggleBlock?.(targetUserId);
+                }}
+                onJumpToMessage={(msgId) => {
+                  setHighlightedMsgId(msgId);
+                  window.setTimeout(() => {
+                    document
+                      .getElementById(`dm-msg-${msgId}`)
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }, 120);
+                  window.setTimeout(() => setHighlightedMsgId(null), 2400);
+                }}
+              />
+            )}
           </>
             );
           })()
@@ -1027,7 +1338,7 @@ export const DirectMessages: React.FC<DirectMessagesProps> = ({
             </div>
             <h3 className="font-bold text-lg text-white mb-1">Your Movixa Messages</h3>
             <p className="text-xs text-zinc-400 max-w-xs">
-              Send private photos, Today Vibes ✨ and direct messages to your friends.
+              Send private photos, Today Vibes ✨ and direct messages to your mutual followers.
             </p>
           </div>
         )}

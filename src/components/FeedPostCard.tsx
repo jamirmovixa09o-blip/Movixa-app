@@ -25,11 +25,24 @@ import {
   MessageCircleOff,
   Trash2,
   X,
+  Play,
+  Film,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import { Post, User } from '../types';
 import { audioFocusManager } from '../utils/audioFocusManager';
 import { getCropMediaStyle } from '../utils/cropTransform';
 import { useBackHandler } from '../utils/backNavigation';
+import {
+  evictCachedVideoUrl,
+  getCachedResolvedVideoUrl,
+  isBlobUrl,
+  isIdbVideoUrl,
+  isLikelyImageUrl,
+  isVideoMediaUrl,
+  resolveVideoPlaybackUrl,
+} from '../utils/localVideoStore';
 import {
   formatPostTimestamp,
   isPostOlderThanWeek,
@@ -98,6 +111,7 @@ interface FeedPostCardProps {
   onAddComment: (postId: string, text: string) => void;
   onUpdatePost?: (postId: string, patch: Partial<Post>) => void;
   onDeletePost?: (postId: string) => void;
+  onOpenVideoPost?: (post: Post) => void;
   isSuspended?: boolean;
 }
 
@@ -112,6 +126,7 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   onAddComment,
   onUpdatePost,
   onDeletePost,
+  onOpenVideoPost,
   isSuspended = false,
 }) => {
   const [currentImageIdx, setCurrentImageIdx] = useState(0);
@@ -121,6 +136,13 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   const [lastTap, setLastTap] = useState(0);
   const [showTags, setShowTags] = useState(false);
   const [showPostMenu, setShowPostMenu] = useState(false);
+  const [videoPlaybackUrl, setVideoPlaybackUrl] = useState('');
+  const [videoLoadFailed, setVideoLoadFailed] = useState(false);
+  const [videoResolving, setVideoResolving] = useState(false);
+  const [videoRetryNonce, setVideoRetryNonce] = useState(0);
+  const videoRetryAttemptRef = useRef(0);
+  const videoRetryTimerRef = useRef<number | null>(null);
+  const singleTapTimerRef = useRef<number | null>(null);
   const isPostOwner = post.userId === currentUser.id;
   useBackHandler(showPostMenu, () => setShowPostMenu(false), 32);
 
@@ -254,9 +276,108 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
     setIsMuted(next);
   };
 
-  const handleDoubleTap = () => {
+  const isVideoSlide = (url: string) =>
+    Boolean(url) &&
+    (isVideoMediaUrl(url) ||
+      (post.mediaType === 'video' && currentImageIdx === 0) ||
+      (post.isReel && currentImageIdx === 0));
+
+  const activeSlideRaw = post.images[currentImageIdx] || post.videoUrl || '';
+  const activeIsVideo = isVideoSlide(activeSlideRaw);
+  const safePosterUrl = isLikelyImageUrl(post.posterUrl) ? post.posterUrl : undefined;
+
+  useEffect(() => {
+    if (videoRetryTimerRef.current) {
+      window.clearTimeout(videoRetryTimerRef.current);
+      videoRetryTimerRef.current = null;
+    }
+    setVideoLoadFailed(false);
+    if (!activeIsVideo || !activeSlideRaw) {
+      setVideoPlaybackUrl('');
+      setVideoResolving(false);
+      return;
+    }
+    if (!isIdbVideoUrl(activeSlideRaw)) {
+      setVideoPlaybackUrl(activeSlideRaw);
+      setVideoResolving(false);
+      return;
+    }
+    const cached = getCachedResolvedVideoUrl(activeSlideRaw);
+    if (cached && videoRetryNonce === 0) {
+      setVideoPlaybackUrl(cached);
+      setVideoResolving(false);
+      return;
+    }
+    let cancelled = false;
+    setVideoResolving(true);
+    void resolveVideoPlaybackUrl(activeSlideRaw, {
+      forceFresh: videoRetryNonce > 0,
+    }).then((liveUrl) => {
+      if (cancelled) return;
+      setVideoResolving(false);
+      if (liveUrl) {
+        setVideoPlaybackUrl(liveUrl);
+      } else if (videoRetryAttemptRef.current < 2) {
+        const delay = videoRetryAttemptRef.current === 0 ? 500 : 1200;
+        videoRetryAttemptRef.current += 1;
+        videoRetryTimerRef.current = window.setTimeout(() => {
+          setVideoRetryNonce((n) => n + 1);
+        }, delay);
+      } else {
+        setVideoLoadFailed(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeIsVideo, activeSlideRaw, videoRetryNonce]);
+
+  const handleVideoElementError = () => {
+    if (videoRetryAttemptRef.current < 2) {
+      const delay = videoRetryAttemptRef.current === 0 ? 450 : 1200;
+      videoRetryAttemptRef.current += 1;
+      if (isIdbVideoUrl(activeSlideRaw)) {
+        evictCachedVideoUrl(activeSlideRaw);
+      }
+      if (videoRetryTimerRef.current) {
+        window.clearTimeout(videoRetryTimerRef.current);
+      }
+      videoRetryTimerRef.current = window.setTimeout(() => {
+        setVideoRetryNonce((n) => n + 1);
+      }, delay);
+      return;
+    }
+    setVideoLoadFailed(true);
+  };
+
+  const handleManualVideoRetry = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    videoRetryAttemptRef.current = 0;
+    setVideoLoadFailed(false);
+    if (isIdbVideoUrl(activeSlideRaw)) {
+      evictCachedVideoUrl(activeSlideRaw);
+    }
+    setVideoRetryNonce((n) => n + 1);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (singleTapTimerRef.current) {
+        window.clearTimeout(singleTapTimerRef.current);
+      }
+      if (videoRetryTimerRef.current) {
+        window.clearTimeout(videoRetryTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleMediaTap = () => {
     const now = Date.now();
-    if (now - lastTap < 300) {
+    if (now - lastTap < 280) {
+      if (singleTapTimerRef.current) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
       if (!post.isLiked) {
         onLike(post.id);
       }
@@ -272,6 +393,10 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
       } catch {
         // ignore
       }
+    } else if (activeIsVideo && onOpenVideoPost) {
+      singleTapTimerRef.current = window.setTimeout(() => {
+        onOpenVideoPost(post);
+      }, 220);
     }
     setLastTap(now);
   };
@@ -308,9 +433,6 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
       setCurrentImageIdx((prev) => prev - 1);
     }
   };
-
-  const isVideoSlide = (url: string) =>
-    /^blob:|\.mp4(\?|$)|\.webm(\?|$)/i.test(url);
 
   const pollTotalVotes = post.poll
     ? post.poll.options.reduce(
@@ -405,21 +527,93 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
         className={`relative w-full bg-zinc-950 overflow-hidden cursor-pointer ${
           post.aspectRatio === 'portrait' ? 'aspect-[4/5]' : 'aspect-square'
         }`}
-        onClick={handleDoubleTap}
+        onClick={handleMediaTap}
       >
-        {isVideoSlide(post.images[currentImageIdx]) ? (
-          <video
-            src={post.images[currentImageIdx]}
-            autoPlay
-            loop
-            muted
-            playsInline
-            className="w-full h-full object-cover select-none"
-            style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
-          />
+        {activeIsVideo ? (
+          videoLoadFailed ? (
+            <div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 px-6 text-center gap-2">
+              {safePosterUrl && (
+                <img
+                  src={safePosterUrl}
+                  alt={post.caption}
+                  className="absolute inset-0 w-full h-full object-cover opacity-35"
+                />
+              )}
+              <div className="relative z-10 flex flex-col items-center gap-2">
+                <Film size={28} className="text-pink-400" />
+                <p className="text-xs font-semibold text-white">
+                  {isBlobUrl(activeSlideRaw)
+                    ? 'Older local video expired'
+                    : 'Video unavailable'}
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleManualVideoRetry}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-white"
+                  >
+                    <RefreshCw size={11} />
+                    <span>Retry</span>
+                  </button>
+                  {isPostOwner && onDeletePost && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeletePost(post.id);
+                      }}
+                      className="px-3 py-1 rounded-full bg-red-600/90 hover:bg-red-600 text-[11px] font-semibold text-white"
+                    >
+                      Delete
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {safePosterUrl && (
+                <img
+                  src={safePosterUrl}
+                  alt=""
+                  aria-hidden="true"
+                  className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+                  style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
+                />
+              )}
+              {videoResolving && !videoPlaybackUrl && (
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25 z-10">
+                  <Loader2 size={22} className="text-white/80 animate-spin" />
+                </div>
+              )}
+              {videoPlaybackUrl && (
+                <video
+                  key={`${videoPlaybackUrl}_${videoRetryNonce}`}
+                  src={videoPlaybackUrl}
+                  poster={safePosterUrl}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  onLoadedData={() => {
+                    videoRetryAttemptRef.current = 0;
+                    setVideoLoadFailed(false);
+                  }}
+                  onError={handleVideoElementError}
+                  className="relative w-full h-full object-cover select-none"
+                  style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
+                />
+              )}
+              {/* Reel indicator badge inviting tap to open full-screen Reels viewer */}
+              <div className="pointer-events-none absolute top-3 right-3 z-20 flex items-center gap-1 px-2 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-[10px] font-semibold text-white">
+                <Play size={10} className="fill-white" />
+                <span>Reel</span>
+              </div>
+            </>
+          )
         ) : (
           <img
-            src={post.images[currentImageIdx]}
+            src={activeSlideRaw}
             alt={post.altText || post.caption}
             className="w-full h-full object-cover select-none"
             style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
@@ -517,8 +711,8 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           </>
         )}
 
-        {/* Auto-playing Music Pill & Clean Mute / Unmute Toggle */}
-        {post.musicTrack && (
+        {/* Auto-playing Music / Original Audio Pill & Clean Mute / Unmute Toggle */}
+        {(post.musicTrack || activeIsVideo) && (
           <div
             className={`absolute bottom-2.5 z-20 flex items-center gap-1.5 ${
               post.taggedPeople && post.taggedPeople.length > 0 ? 'left-12' : 'left-3'
@@ -526,7 +720,7 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           >
             <span className="bg-black/65 backdrop-blur-md px-2.5 py-1 rounded-full text-[11px] text-white flex items-center gap-1.5 border border-white/10 max-w-[75%] truncate">
               <Volume2 size={11} className="text-[#0095f6] shrink-0" />
-              <span className="truncate">{post.musicTrack}</span>
+              <span className="truncate">{post.musicTrack || 'Original Audio'}</span>
             </span>
 
             {post.musicPreviewUrl && (

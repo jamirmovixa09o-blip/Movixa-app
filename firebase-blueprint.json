@@ -156,7 +156,7 @@
         },
         "itemType": {
           "type": "string",
-          "enum": ["post", "reel", "story"]
+          "enum": ["post", "reel", "story", "comment"]
         },
         "userId": {
           "type": "string",
@@ -221,6 +221,14 @@
           "minLength": 1,
           "maxLength": 80,
           "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "parentCommentId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "replyToUsername": {
+          "type": "string",
+          "maxLength": 40
         },
         "createdAt": {
           "type": "string",
@@ -312,7 +320,7 @@
         },
         "type": {
           "type": "string",
-          "enum": ["like", "comment", "follow"]
+          "enum": ["like", "story_like", "comment", "reply", "comment_like", "follow", "follow_request"]
         },
         "itemId": {
           "type": "string",
@@ -321,6 +329,14 @@
         "itemType": {
           "type": "string",
           "maxLength": 20
+        },
+        "commentId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "parentCommentId": {
+          "type": "string",
+          "maxLength": 80
         },
         "commentPreview": {
           "type": "string",
@@ -397,6 +413,9 @@
           "type": "string",
           "maxLength": 16
         },
+        "isPrivate": {
+          "type": "boolean"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -456,6 +475,21 @@
         "lastMessageAt": { "type": "string", "format": "date-time" },
         "unreadByA": { "type": "integer" },
         "unreadByB": { "type": "integer" },
+        "themeId": { "type": "string", "maxLength": 40 },
+        "nicknameA": { "type": "string", "maxLength": 40 },
+        "nicknameB": { "type": "string", "maxLength": 40 },
+        "mutedByA": { "type": "boolean" },
+        "mutedByB": { "type": "boolean" },
+        "disappearingMode": {
+          "type": "string",
+          "enum": ["off", "24h", "7d", "after_read"]
+        },
+        "readReceiptsEnabledA": { "type": "boolean" },
+        "readReceiptsEnabledB": { "type": "boolean" },
+        "restrictCallsA": { "type": "boolean" },
+        "restrictCallsB": { "type": "boolean" },
+        "chatLockedA": { "type": "boolean" },
+        "chatLockedB": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -518,6 +552,7 @@
         "deliveredAt": { "type": "string", "format": "date-time" },
         "seenAt": { "type": "string", "format": "date-time" },
         "reaction": { "type": "string", "maxLength": 16 },
+        "isSystem": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -545,6 +580,144 @@
         "lastActiveAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "isOnline", "lastActiveAt"]
+    },
+    "FollowRequest": {
+      "title": "Follow Request",
+      "description": "Pending follow request for a private account keyed by requesterId__targetId.",
+      "type": "object",
+      "properties": {
+        "requesterId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "requesterUsername": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "requesterAvatar": { "type": "string", "format": "uri", "maxLength": 500 },
+        "requesterVerified": { "type": "boolean" },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "status": { "type": "string", "enum": ["pending"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requesterId", "requesterUsername", "requesterName", "requesterAvatar", "requesterVerified", "targetId", "status", "createdAt"]
+    },
+    "UserBlock": {
+      "title": "User Block",
+      "description": "Unique block relationship keyed by blockerId__blockedId.",
+      "type": "object",
+      "properties": {
+        "blockerId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "blockedId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerId", "blockedId", "createdAt"]
+    },
+    "ChatTheme": {
+      "title": "Chat Theme",
+      "description": "Dedicated compact document holding preset or compressed uploaded background photo for a chat thread.",
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string", "minLength": 5, "maxLength": 160, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "themeId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "themeImageData": { "type": "string", "maxLength": 200000 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["threadId", "themeId", "updatedBy", "updatedAt"]
+    },
+    "GroupChat": {
+      "title": "Group Chat",
+      "description": "Persisted group chat created from chat details with real Movixa members.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "memberIds": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "creatorId", "memberIds", "createdAt"]
+    },
+    "PublishedReel": {
+      "title": "Published Reel",
+      "description": "Shared published vertical video Reel visible across all eligible Movixa users with cursor pagination.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "userAvatar": { "type": "string", "format": "uri", "maxLength": 500 },
+        "verified": { "type": "boolean" },
+        "videoUrl": { "type": "string", "format": "uri", "maxLength": 1000 },
+        "posterUrl": { "type": "string", "format": "uri", "maxLength": 1000 },
+        "caption": { "type": "string", "maxLength": 2000 },
+        "musicTrackId": { "type": "string", "maxLength": 120 },
+        "musicTrack": { "type": "string", "maxLength": 120 },
+        "musicArtist": { "type": "string", "maxLength": 120 },
+        "musicPreviewUrl": { "type": "string", "format": "uri", "maxLength": 1000 },
+        "musicCoverUrl": { "type": "string", "format": "uri", "maxLength": 1000 },
+        "filter": { "type": "string", "maxLength": 120 },
+        "privacy": { "type": "string", "enum": ["public", "close_friends", "followers"] },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "isPrivate": { "type": "boolean" },
+        "mediaType": { "type": "string", "enum": ["video", "image"] },
+        "isReel": { "type": "boolean" },
+        "sourcePostId": { "type": "string", "maxLength": 120 },
+        "locationName": { "type": "string", "maxLength": 120 },
+        "locationLat": { "type": "number" },
+        "locationLng": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "username",
+        "userAvatar",
+        "verified",
+        "videoUrl",
+        "posterUrl",
+        "caption",
+        "musicTrack",
+        "musicArtist",
+        "createdAt"
+      ]
+    },
+    "PublishedPost": {
+      "title": "Published Post",
+      "description": "Shared published post (photo or video) so video posts appear across both Home and Reels feeds.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "userAvatar": { "type": "string", "format": "uri", "maxLength": 500 },
+        "verified": { "type": "boolean" },
+        "images": { "type": "array", "items": { "type": "string" } },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "isPrivate": { "type": "boolean" },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "isReel": { "type": "boolean" },
+        "videoUrl": { "type": "string", "format": "uri", "maxLength": 1000 },
+        "posterUrl": { "type": "string", "format": "uri", "maxLength": 1000 },
+        "caption": { "type": "string", "maxLength": 2000 },
+        "musicTrackId": { "type": "string", "maxLength": 120 },
+        "musicTrack": { "type": "string", "maxLength": 120 },
+        "musicArtist": { "type": "string", "maxLength": 120 },
+        "musicPreviewUrl": { "type": "string", "format": "uri", "maxLength": 1000 },
+        "musicCoverUrl": { "type": "string", "format": "uri", "maxLength": 1000 },
+        "audience": { "type": "string", "enum": ["everyone", "followers", "close_friends"] },
+        "aspectRatio": { "type": "string", "enum": ["square", "portrait", "landscape"] },
+        "locationName": { "type": "string", "maxLength": 120 },
+        "locationLat": { "type": "number" },
+        "locationLng": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "username",
+        "userAvatar",
+        "verified",
+        "images",
+        "caption",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -590,7 +763,31 @@
     },
     "/notifications/{notifId}": {
       "schema": { "$ref": "#/entities/ActivityNotification" },
-      "description": "Real persisted Activity / Heart notifications (likes, comments, follows)."
+      "description": "Real persisted Activity / Heart notifications (likes, comments, follows, follow requests)."
+    },
+    "/followRequests/{pairId}": {
+      "schema": { "$ref": "#/entities/FollowRequest" },
+      "description": "Pending follow requests for private accounts keyed by requesterId__targetId."
+    },
+    "/blocks/{pairId}": {
+      "schema": { "$ref": "#/entities/UserBlock" },
+      "description": "Unique block edges keyed by blockerId__blockedId."
+    },
+    "/chatThemes/{threadId}": {
+      "schema": { "$ref": "#/entities/ChatTheme" },
+      "description": "Per-thread chat theme preset or compressed uploaded background image."
+    },
+    "/groupChats/{groupId}": {
+      "schema": { "$ref": "#/entities/GroupChat" },
+      "description": "Persisted group chat metadata created by users from chat details."
+    },
+    "/reels/{reelId}": {
+      "schema": { "$ref": "#/entities/PublishedReel" },
+      "description": "Shared published vertical video reels queried with cursor pagination and privacy filtering."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/PublishedPost" },
+      "description": "Shared published photo and video posts queried for Home and Reels feeds."
     }
   }
 }

@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Grid,
-  Crown,
+  Bookmark,
   Film,
   Repeat2,
   Play,
@@ -24,6 +24,8 @@ import { FollowersListModal } from './FollowersListModal';
 import { SettingsAndActivity, SettingsDetailId } from './SettingsAndActivity';
 import { useBackHandler } from '../utils/backNavigation';
 import { getCropMediaStyle } from '../utils/cropTransform';
+import { isLikelyImageUrl, isVideoMediaUrl } from '../utils/localVideoStore';
+import { isVideoPost } from '../utils/movixaReels';
 
 interface ProfileViewProps {
   currentUser: User;
@@ -50,6 +52,9 @@ interface ProfileViewProps {
   onLogout?: () => void;
   onAddAccount?: () => void;
   onUpdatePrivacy?: (isPrivate: boolean) => void;
+  onOpenUserProfile?: (user: User) => void;
+  onRemoveFollower?: (userId: string) => void;
+  inFlightFollowIds?: Set<string>;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -77,6 +82,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onLogout,
   onAddAccount,
   onUpdatePrivacy,
+  onOpenUserProfile,
+  onRemoveFollower,
+  inFlightFollowIds,
 }) => {
   const [activeTab, setActiveTab] = useState<'posts' | 'exclusive' | 'reels' | 'reposts'>('posts');
   const [showSettingsScreen, setShowSettingsScreen] = useState(false);
@@ -103,9 +111,36 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setSettingsInitialDetail(null);
   }, 20);
 
+  const tabsRef = useRef<HTMLDivElement | null>(null);
   const myPosts = posts.filter((p) => p.userId === currentUser.id);
-  const myReels = reels.filter((r) => r.userId === currentUser.id);
-  const exclusivePosts = posts.filter((p) => p.isSaved);
+  const myPhotoPosts = myPosts.filter((p) => !isVideoPost(p));
+  const isStrictVideoReel = (r: Reel) =>
+    r.mediaType === 'video' || r.isReel === true || isVideoMediaUrl(r.videoUrl);
+  const myReels = reels.filter((r) => r.userId === currentUser.id && isStrictVideoReel(r));
+  const reelById = new Map<string, Reel>();
+  reels.forEach((r) => {
+    if (!isStrictVideoReel(r)) return;
+    reelById.set(r.id, r);
+    if (r.sourcePostId) {
+      reelById.set(r.sourcePostId, r);
+    }
+  });
+  const formatViewCount = (views: number) =>
+    views >= 1000000
+      ? `${(views / 1000000).toFixed(1)}M`
+      : views >= 1000
+      ? `${(views / 1000).toFixed(1)}K`
+      : Math.round(views).toString();
+  const savedPosts = posts.filter((p) => p.isSaved);
+  const savedPostIdSet = new Set(savedPosts.map((p) => p.id));
+  const savedReels = reels.filter(
+    (r) =>
+      r.isSaved &&
+      isStrictVideoReel(r) &&
+      !savedPostIdSet.has(r.id) &&
+      !(r.sourcePostId && savedPostIdSet.has(r.sourcePostId))
+  );
+  const hasSavedItems = savedPosts.length > 0 || savedReels.length > 0;
   const followersList = followersUsers.map((u) => ({
     ...u,
     isFollowing: followingIds.has(u.id),
@@ -320,7 +355,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <TrendingUp size={16} className="text-pink-400 shrink-0" />
         </button>
 
-        {/* Action Row: Edit profile, Share profile, Subscription */}
+        {/* Action Row: Edit profile, Share profile, Reels */}
         <div className="grid grid-cols-3 gap-2 pt-0.5">
           <button
             type="button"
@@ -338,10 +373,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => openSettings('subscriptions')}
+            onClick={() => {
+              setActiveTab('reels');
+              requestAnimationFrame(() => {
+                tabsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              });
+            }}
             className="w-full py-2 bg-zinc-800/90 hover:bg-zinc-700 active:bg-zinc-600 text-xs font-semibold rounded-lg text-white transition-colors text-center"
           >
-            Subscription
+            Reels
           </button>
         </div>
       </div>
@@ -380,16 +420,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </div>
 
-      {/* 4 CONTENT TABS: Grid, Crown/Exclusive, Reels, Reposts/Tagged */}
-      <div className="flex items-center justify-around border-b border-zinc-900 pt-1">
+      {/* 4 CONTENT TABS: Photos/Grid, Saved, Reels, Reposts/Tagged */}
+      <div ref={tabsRef} className="flex items-center justify-around border-b border-zinc-900 pt-1">
         <button
           type="button"
           onClick={() => setActiveTab('posts')}
           className={`flex-1 flex justify-center py-2.5 border-b-2 transition-all ${
             activeTab === 'posts' ? 'border-white text-white' : 'border-transparent text-zinc-500'
           }`}
-          title="Posts"
-          aria-label="Posts"
+          title="Photos"
+          aria-label="Photos"
         >
           <Grid size={20} />
         </button>
@@ -399,13 +439,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           onClick={() => setActiveTab('exclusive')}
           className={`flex-1 flex justify-center py-2.5 border-b-2 transition-all ${
             activeTab === 'exclusive'
-              ? 'border-white text-amber-400'
+              ? 'border-white text-white'
               : 'border-transparent text-zinc-500'
           }`}
-          title="Exclusive"
-          aria-label="Exclusive"
+          title="Saved"
+          aria-label="Saved"
         >
-          <Crown size={20} />
+          <Bookmark size={20} />
         </button>
 
         <button
@@ -436,14 +476,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* TAB CONTENT */}
       <div className="pt-1.5">
         {activeTab === 'posts' &&
-          (myPosts.length === 0 ? (
+          (myPhotoPosts.length === 0 ? (
             <div className="text-center py-12 space-y-2 text-zinc-400">
               <div className="w-14 h-14 mx-auto rounded-full border-2 border-zinc-700 flex items-center justify-center">
                 <Camera size={24} className="text-zinc-300" />
               </div>
-              <p className="text-sm font-bold text-white">Share photos</p>
+              <p className="text-sm font-bold text-white">No photos yet</p>
               <p className="text-xs text-zinc-500">
-                When you share photos, they will appear on your profile.
+                When you share photos, they will appear here.
               </p>
               <button
                 type="button"
@@ -455,71 +495,127 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-3 gap-0.5">
-              {myPosts.map((post) => (
-                <div
-                  key={post.id}
-                  onClick={() => onOpenPost(post)}
-                  className="group relative aspect-square bg-zinc-900 overflow-hidden cursor-pointer"
-                >
-                  <img
-                    src={post.images[0]}
-                    alt={post.altText || post.caption}
-                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                    style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
-                  />
-                  {post.images.length > 1 && (
-                    <div className="absolute top-1.5 right-1.5 text-white drop-shadow">
-                      <Grid size={12} />
-                    </div>
-                  )}
-                </div>
-              ))}
+              {myPhotoPosts.map((post) => {
+                const imgSrc =
+                  post.images.find((u) => isLikelyImageUrl(u)) ||
+                  (isLikelyImageUrl(post.posterUrl) ? post.posterUrl : undefined);
+                return (
+                  <div
+                    key={post.id}
+                    onClick={() => onOpenPost(post)}
+                    className="group relative aspect-square bg-zinc-900 overflow-hidden cursor-pointer"
+                  >
+                    {imgSrc ? (
+                      <img
+                        src={imgSrc}
+                        alt={post.altText || post.caption}
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-zinc-900 text-zinc-500">
+                        <ImageIcon size={22} />
+                      </div>
+                    )}
+                    {post.images.length > 1 && (
+                      <div className="absolute top-1.5 right-1.5 text-white drop-shadow">
+                        <Grid size={12} />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           ))}
 
         {activeTab === 'exclusive' && (
-          <div className="space-y-3 pt-1">
-            <div className="p-3.5 rounded-2xl bg-zinc-900/90 border border-amber-500/25 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Crown size={20} className="text-amber-400 shrink-0" />
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-white">Subscriber exclusives</p>
-                  <p className="text-[11px] text-zinc-400 truncate">
-                    Manage Movixa Plus &amp; exclusive content.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => openSettings('subscriptions')}
-                className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-amber-300 shrink-0"
-              >
-                Manage
-              </button>
-            </div>
-            {exclusivePosts.length > 0 ? (
+          <div className="pt-1">
+            {hasSavedItems ? (
               <div className="grid grid-cols-3 gap-0.5">
-                {exclusivePosts.map((post) => (
-                  <div
-                    key={post.id}
-                    onClick={() => onOpenPost(post)}
-                    className="relative aspect-square bg-zinc-900 overflow-hidden cursor-pointer"
-                  >
-                    <img
-                      src={post.images[0]}
-                      alt={post.altText || post.caption}
-                      className="w-full h-full object-cover"
-                      style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
-                    />
-                    <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/70 flex items-center justify-center">
-                      <Crown size={11} className="text-amber-400" />
-                    </span>
-                  </div>
-                ))}
+                {savedReels.map((reel) => {
+                  const posterSrc = isLikelyImageUrl(reel.posterUrl) ? reel.posterUrl : undefined;
+                  return (
+                    <div
+                      key={`saved_reel_${reel.id}`}
+                      onClick={() => onOpenReel(reel)}
+                      className="group relative aspect-square bg-zinc-900 overflow-hidden cursor-pointer"
+                    >
+                      {posterSrc ? (
+                        <img
+                          src={posterSrc}
+                          alt={reel.caption}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-zinc-900 text-zinc-500">
+                          <Film size={22} />
+                        </div>
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent pointer-events-none" />
+                      <span className="absolute top-1.5 right-1.5 text-white drop-shadow">
+                        <Film size={12} />
+                      </span>
+                      <div className="absolute bottom-1.5 left-1.5 text-white flex items-center gap-1 text-[11px] font-bold drop-shadow">
+                        <Play size={10} className="fill-white shrink-0" />
+                        <span>{formatViewCount(reel.viewsCount || 0)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+                {savedPosts.map((post) => {
+                  const isVideo = isVideoPost(post);
+                  const posterSrc = isLikelyImageUrl(post.posterUrl)
+                    ? post.posterUrl
+                    : post.images.find((u) => isLikelyImageUrl(u));
+                  const linkedViews = reelById.get(post.id)?.viewsCount || 0;
+                  return (
+                    <div
+                      key={`saved_post_${post.id}`}
+                      onClick={() => onOpenPost(post)}
+                      className="relative aspect-square bg-zinc-900 overflow-hidden cursor-pointer"
+                    >
+                      {posterSrc ? (
+                        <img
+                          src={posterSrc}
+                          alt={post.altText || post.caption}
+                          className="w-full h-full object-cover"
+                          style={getCropMediaStyle(post.cropTransform, post.filterStyle)}
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-zinc-900 text-zinc-500">
+                          {isVideo ? <Film size={22} /> : <ImageIcon size={22} />}
+                        </div>
+                      )}
+                      {isVideo && (
+                        <>
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent pointer-events-none" />
+                          <span className="absolute top-1.5 right-1.5 text-white drop-shadow">
+                            <Film size={12} />
+                          </span>
+                          <div className="absolute bottom-1.5 left-1.5 text-white flex items-center gap-1 text-[11px] font-bold drop-shadow">
+                            <Play size={10} className="fill-white shrink-0" />
+                            <span>{formatViewCount(linkedViews)}</span>
+                          </div>
+                        </>
+                      )}
+                      {!isVideo && (
+                        <span className="absolute top-1.5 right-1.5 text-white drop-shadow">
+                          <Bookmark size={12} className="fill-white" />
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             ) : (
-              <div className="text-center py-8 text-zinc-500 text-xs">
-                Exclusive subscriber posts and saved collections appear here.
+              <div className="text-center py-12 space-y-2 text-zinc-400">
+                <div className="w-14 h-14 mx-auto rounded-full border-2 border-zinc-700 flex items-center justify-center">
+                  <Bookmark size={22} className="text-zinc-300" />
+                </div>
+                <p className="text-sm font-bold text-white">No saved items yet</p>
+                <p className="text-xs text-zinc-500">
+                  Bookmark Reels or posts to save them here.
+                </p>
               </div>
             )}
           </div>
@@ -555,28 +651,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
                 <div className="grid grid-cols-3 gap-0.5">
                   {myReels.map((reel) => {
-                    const views = reel.viewsCount || 0;
-                    const formatCount =
-                      views >= 1000000
-                        ? `${(views / 1000000).toFixed(1)}M`
-                        : views >= 1000
-                        ? `${(views / 1000).toFixed(1)}K`
-                        : Math.round(views).toString();
+                    const posterSrc = isLikelyImageUrl(reel.posterUrl) ? reel.posterUrl : undefined;
                     return (
                       <div
                         key={reel.id}
                         onClick={() => onOpenReel(reel)}
                         className="group relative aspect-[9/16] bg-zinc-900 overflow-hidden cursor-pointer"
                       >
-                        <img
-                          src={reel.posterUrl}
-                          alt={reel.caption}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        />
+                        {posterSrc ? (
+                          <img
+                            src={posterSrc}
+                            alt={reel.caption}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center bg-zinc-900 text-zinc-500">
+                            <Film size={24} />
+                          </div>
+                        )}
                         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent pointer-events-none" />
                         <div className="absolute bottom-1.5 left-1.5 text-white flex items-center gap-1 text-[11px] font-bold drop-shadow">
                           <Play size={10} className="fill-white shrink-0" />
-                          <span>{formatCount}</span>
+                          <span>{formatViewCount(reel.viewsCount || 0)}</span>
                         </div>
                       </div>
                     );
@@ -761,8 +857,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           username={currentUser.username}
           followers={followersList}
           following={followingList}
+          currentUserId={currentUser.id}
+          inFlightUserIds={inFlightFollowIds}
           onClose={() => setShowFollowersModal(false)}
           onToggleFollow={handleToggleFollowUser}
+          onSelectUser={(target) => {
+            setShowFollowersModal(false);
+            onOpenUserProfile?.(target);
+          }}
+          onRemoveFollower={onRemoveFollower}
         />
       )}
     </div>
